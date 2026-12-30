@@ -4,8 +4,10 @@ import stat
 from pathlib import Path
 
 import pytest
+from git_ckt import git
 from git_ckt.errors import CktError
 
+from ckt import state
 from ckt.tree import find_tree, read_tree
 
 # Records its arguments, and plays the part of LXD.
@@ -70,7 +72,8 @@ def tree(tmp_path, monkeypatch):
 
 def set_container(state: Path, status: str, ready: bool = True) -> None:
     config = {"user.ckt-ready": "true"} if ready else {}
-    (state / "containers").write_text(json.dumps([{"status": status, "config": config}]))
+    container = {"name": "ckt-resolute", "status": status, "config": config}
+    (state / "containers").write_text(json.dumps([container]))
 
 
 def write_changelog(tree: Path, text: str) -> None:
@@ -182,9 +185,8 @@ def test_setup_creates_everything(ckt, lxc, series_file, tmp_path):
     code, out, err = ckt("kernel", "build-setup", "26.04", "--series-file", series_file)
     assert (code, out) == (0, ""), err
     done = calls(lxc)
-    assert done.index(["init", "--auto"]) < done.index(
-        ["launch", "ubuntu:resolute", "ckt-resolute"]
-    )
+    launch = ["launch", "ubuntu:resolute", "ckt-resolute", "--config=user.ckt-series=resolute"]
+    assert done.index(["init", "--auto"]) < done.index(launch)
     assert [c[1] for c in commands(lxc) if c[0] == "apt-get"] == [
         "update",
         "dist-upgrade",
@@ -206,7 +208,7 @@ def test_setup_updates_existing(ckt, lxc, series_file, tree):
 def test_setup_uses_daily_image_before_release(ckt, lxc, series_file):
     (lxc / "containers").write_text("[]")
     assert ckt("kernel", "build-setup", "next", "--series-file", series_file)[0] == 0
-    assert ["launch", "ubuntu-daily:next", "ckt-next"] in calls(lxc)
+    assert ["launch", "ubuntu-daily:next", "ckt-next"] in [c[:3] for c in calls(lxc)]
 
 
 def test_failed_setup_is_not_ready(ckt, lxc, series_file):
@@ -258,3 +260,122 @@ def test_series_of_unreleased_tree(tree):
     )
     found = read_tree(tree)
     assert (found.version, found.series) == ("7.0.0-2.2", "resolute")
+
+
+@pytest.fixture
+def built(ckt, lxc, tree):
+    """Build a tree that is a git repository, and add what a real build creates in it."""
+    (tree / ".gitignore").write_text("/debian/build\n/debian/control\n*.patch\n")
+    (tree / "debian/linux-tools-common.service").touch()
+    git.run("init", "-q", cwd=tree)
+    git.run("add", ".", cwd=tree)
+    assert ckt("kernel", "build", ".", "aws")[0] == 0
+    (tree / "debian/build/build-aws").mkdir(parents=True)
+    (tree / "debian/build/build-aws/vmlinux").write_text("x" * 5000)
+    (tree / "debian/linux-image-aws").mkdir()
+    (tree / "debian/control").touch()
+    return tree
+
+
+def test_clean(ckt, built):
+    source_files = git.run("ls-files", cwd=built).splitlines()
+    (built / "debian/mine.patch").touch()
+    code, _, _ = ckt("kernel", "clean", ".", "aws")
+    assert code == 0
+    left = {str(p.relative_to(built)) for p in built.rglob("*") if p.is_file()}
+    assert {p for p in left if not p.startswith(".git/")} == {*source_files, "debian/mine.patch"}
+    assert not (built / "debian/build").exists()
+    assert not (built / "debian/linux-image-aws").exists()
+    assert not (built.parent / "debs").exists()
+    assert state.all_builds() == []
+
+
+def test_clean_keeps_tracked_files(ckt, built):
+    git.run("add", "-f", "debian/control", cwd=built)
+    assert ckt("kernel", "clean", ".", "aws")[0] == 0
+    assert (built / "debian/control").exists()
+
+
+def test_clean_keeps_other_files_in_output(ckt, built, tmp_path):
+    other = tmp_path / "out"
+    assert ckt("kernel", "build", ".", "aws", "--output", str(other))[0] == 0
+    (other / "mine.deb").touch()
+    assert ckt("kernel", "clean", ".", "aws")[0] == 0
+    # Both the first and the second output directory.
+    assert [p.name for p in other.iterdir()] == ["mine.deb"]
+    assert not (built.parent / "debs").exists()
+
+
+def test_clean_all(ckt, built, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert ckt("kernel", "clean", "--all")[0] == 0
+    assert not (built / "debian/build").exists()
+    assert state.all_builds() == []
+    assert "No builds" in ckt("kernel", "clean", "--all")[2]
+
+
+def test_nothing_is_deleted_during_a_build(ckt, lxc, built):
+    with state.lock(state.tree_lock(built), ""), state.lock("ckt-resolute", "", shared=True):
+        code, _, err = ckt("kernel", "clean", ".", "aws")
+        assert (code, "a build is running" in err) == (1, True)
+        code, _, err = ckt("kernel", "purge")
+        assert (code, "in use" in err) == (1, True)
+        assert "a build is running" in ckt("kernel", "build", ".", "aws")[2]
+    assert (built / "debian/build").exists()
+    assert not any(c[0] == "delete" for c in calls(lxc))
+
+
+def test_purge(ckt, lxc, series_file):
+    containers = [
+        {"name": "ckt-next", "status": "Running", "config": {"user.ckt-series": "next"}},
+        {"name": "ckt-resolute", "status": "Stopped", "config": {"user.ckt-ready": "true"}},
+        {"name": "ckt-mine", "status": "Running", "config": {}},
+    ]
+    (lxc / "containers").write_text(json.dumps(containers))
+    assert ckt("kernel", "purge", "26.04", "--series-file", series_file)[0] == 0
+    assert [c for c in calls(lxc) if c[0] == "delete"] == [["delete", "--force", "ckt-resolute"]]
+    assert ckt("kernel", "purge")[0] == 0
+    assert [c[2] for c in calls(lxc) if c[0] == "delete"] == [
+        "ckt-resolute",
+        "ckt-next",
+        "ckt-resolute",
+    ]
+
+
+def test_purge_unknown(ckt, lxc, series_file):
+    code, _, err = ckt("kernel", "purge", "next", "--series-file", series_file)
+    assert (code, "cannot find" in err) == (1, True)
+
+
+def status_rows(ckt):
+    code, out, err = ckt("kernel", "build-status", "--no-headers")
+    assert code == 0, err
+    environments, builds = out.split("\n\n")
+    return environments.split(), builds.split()
+
+
+def test_status(ckt, lxc, built):
+    environments, build = status_rows(ckt)
+    assert environments == ["ckt-resolute", "resolute", "ready", "running"]
+    assert build[:4] == ["linux-aws", "7.0.0-1.1", "resolute", "built"]
+    assert build[5:] == ["1", str(built), str(built.parent / "debs/linux-aws_7.0.0-1.1")]
+
+
+def test_status_of_failed_and_interrupted_builds(ckt, lxc, built):
+    (lxc / "fail").write_text("clean")
+    assert ckt("kernel", "build", ".", "aws")[0] == 1
+    assert status_rows(ckt)[1][3] == "failed"
+    build = state.find_build(built)
+    build.outcome = state.Outcome.BUILDING
+    build.save()
+    assert status_rows(ckt)[1][3] == "interrupted"
+    with state.lock(state.tree_lock(built), ""):
+        assert status_rows(ckt)[1][3] == "building"
+
+
+def test_status_without_lxd(ckt, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    code, _, err = ckt("kernel", "build-status")
+    assert code == 0
+    assert "warning: cannot list build environments" in err

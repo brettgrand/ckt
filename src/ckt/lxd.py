@@ -65,8 +65,9 @@ class Container:
         found = json.loads(run("list", f"^{self.name}$", "--format", "json"))
         return found[0] if found else None
 
-    def create(self, image: str) -> None:
-        run("launch", image, self.name)
+    def create(self, image: str, config: Mapping[str, str]) -> None:
+        options = [f"--config={key}={value}" for key, value in config.items()]
+        run("launch", image, self.name, *options)
         self._wait_until_ready()
 
     def start(self) -> None:

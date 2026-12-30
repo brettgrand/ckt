@@ -39,8 +39,7 @@ Create it once:
 This creates the container `ckt-<series>` and installs the build dependencies of the
 generic kernel. If LXD has no storage pool yet, it is set up with its defaults, as
 `lxd init --auto` does. LXD has to be installed, and you have to be in the `lxd`
-group. Run the command again to update the container, or if it was interrupted. To
-start over, delete the container first with `lxc delete --force ckt-<series>`.
+group. Run the command again to update the container, or if it was interrupted.
 
 Then build:
 
@@ -65,6 +64,27 @@ current directory, which can be any Ubuntu kernel tree:
 - The packages do not depend on `linux-main-modules-*`, as there are none that
   match a local build.
 - Build dependencies that are only in this tree are added to the container.
+
+### Checking and cleaning up builds
+
+    ckt kernel build-status
+    ckt kernel clean [<series> <kernel> | --all]
+    ckt kernel purge [<series>]
+
+`build-status` lists the build environments, and the latest build of each tree with
+its state and where its output is. `built`, `failed` and `interrupted` are finished
+builds, `building` is one that is running.
+
+`clean` deletes all build output of a tree: the compiled files in it, and the
+packages and logs of all its builds. It selects the tree like `build` does, or takes
+`--all` for all trees that `build-status` lists. It only deletes files that a build
+creates, and never those tracked by git.
+
+`purge` deletes the build environment of a series, or all of them. It keeps build
+output, and LXD stays set up.
+
+Neither touches anything that a running build uses. Records of builds, locks and
+setup logs are in `~/.local/state/ckt`.
 
 ## Development
 

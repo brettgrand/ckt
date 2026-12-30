@@ -1,14 +1,18 @@
 """The build environments: an LXD container for each series."""
 
-import os
+import json
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from pathlib import Path
 
 from git_ckt import output
 from git_ckt.errors import CktError
 
-from ckt import lxd
+from ckt import lxd, state
 from ckt.lxd import Container
 
+# Set on the containers that ckt creates.
+SERIES = "user.ckt-series"
 # Set on a container once everything is installed in it.
 READY = "user.ckt-ready"
 
@@ -26,15 +30,29 @@ else
 fi"""
 
 
+@dataclass(frozen=True)
+class Environment:
+    name: str
+    series: str
+    ready: bool
+    status: str
+    """Of the container, e.g. "running"."""
+
+
 def set_up(series: str) -> str:
     """Create the build environment of a series, or update it, and return its name."""
+    with state.lock(_name(series), f"cannot set up {_name(series)}: it is in use"):
+        return _set_up(series)
+
+
+def _set_up(series: str) -> str:
     container = Container(_name(series), _log_path(series))
     output.info(f"Setting up {container.name}. Log: {container.log}")
     lxd.ensure_initialized()
     if container.info() is None:
         image = lxd.find_image(series)
         output.info(f"Creating container {container.name} from {image}.")
-        container.create(image)
+        container.create(image, {SERIES: series})
     else:
         container.start()
 
@@ -65,16 +83,39 @@ def find_environment(series: str, log: Path) -> Container:
     return container
 
 
+def in_use(series: str) -> AbstractContextManager[None]:
+    """Keep an environment from being changed or deleted. Several builds can use it."""
+    busy = f"cannot use {_name(series)}: it is being set up or deleted"
+    return state.lock(_name(series), busy, shared=True)
+
+
+def find_all() -> list[Environment]:
+    found = []
+    for info in json.loads(lxd.run("list", "^ckt-", "--format", "json")):
+        config = info["config"]
+        # Leave out containers that only happen to have a similar name.
+        if SERIES in config or READY in config:
+            name = info["name"]
+            series = config.get(SERIES, name.removeprefix("ckt-"))
+            found.append(Environment(name, series, READY in config, info["status"].lower()))
+    return found
+
+
+def purge(environment: Environment) -> None:
+    name = environment.name
+    with state.lock(name, f"cannot delete {name}: it is in use"):
+        lxd.run("delete", "--force", name)
+        (state.directory() / f"build-setup-{environment.series}.log").unlink(missing_ok=True)
+
+
 def _name(series: str) -> str:
     return f"ckt-{series}"
 
 
 def _log_path(series: str) -> Path:
     """Return the path of a new, empty log."""
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    log = state / "ckt" / f"build-setup-{series}.log"
+    log = state.directory() / f"build-setup-{series}.log"
     try:
-        log.parent.mkdir(parents=True, exist_ok=True)
         log.write_bytes(b"")
     except OSError as e:
         raise CktError(f"cannot write to {log}: {e}") from e
