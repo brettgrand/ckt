@@ -332,11 +332,12 @@ def test_nothing_is_deleted_during_a_build(ckt, lxc, built):
     with state.lock(state.tree_lock(built), ""), state.lock("ckt-resolute", "", shared=True):
         code, _, err = ckt("kernel", "clean", ".", "aws")
         assert (code, "a build is running" in err) == (1, True)
-        code, _, err = ckt("kernel", "purge")
-        assert (code, "in use" in err) == (1, True)
+        for command in ("purge", "stop"):
+            code, _, err = ckt("kernel", command)
+            assert (code, "in use" in err) == (1, True)
         assert "a build is running" in ckt("kernel", "build", ".", "aws")[2]
     assert (built / "debian/build").exists()
-    assert not any(c[0] == "delete" for c in calls(lxc))
+    assert not any(c[0] in ("delete", "stop") for c in calls(lxc))
 
 
 def test_purge(ckt, lxc, series_file):
@@ -522,3 +523,13 @@ def test_modpost_adds_symbols_of_other_modules(tmp_path):
     assert arguments == ["-i", "ckt.symvers.in", "-o", "ckt.symvers", "-T", "modules.order"]
     assert (tmp_path / "ckt.symvers.in").read_text() == "0x3\tc\tnet/two\tX\t\n"
     assert (tmp_path / "Module.symvers").read_text() == symbols
+
+
+def test_stop(ckt, lxc, series_file):
+    arguments = ("kernel", "stop", "26.04", "--series-file", series_file)
+    assert ckt(*arguments)[0] == 0
+    assert calls(lxc)[-1] == ["stop", "ckt-resolute"]
+    set_container(lxc, "Stopped")
+    code, _, err = ckt(*arguments)
+    assert (code, "No build environments are running" in err) == (0, True)
+    assert calls(lxc)[-1][0] == "list"

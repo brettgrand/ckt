@@ -97,6 +97,7 @@ These are for local iteration. Do a full build before relying on the result.
 
     ckt kernel build-status
     ckt kernel clean [<series> <kernel> | --all]
+    ckt kernel stop [<series>]
     ckt kernel purge [<series>]
 
 `build-status` lists the build environments, and the latest build of each tree with
@@ -108,10 +109,13 @@ packages and logs of all its builds. It selects the tree like `build` does, or t
 `--all` for all trees that `build-status` lists. It only deletes files that a build
 creates, and never those tracked by git.
 
+`stop` stops the container of a series, or all of them, to free their memory. Builds
+start it again when they need it.
+
 `purge` deletes the build environment of a series, or all of them. It keeps build
 output, and LXD stays set up.
 
-Neither touches anything that a running build uses. Records of builds, locks and
+None of these touch anything that a running build uses. Records of builds, locks and
 setup logs are in `~/.local/state/ckt`.
 
 ## Development

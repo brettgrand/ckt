@@ -101,6 +101,12 @@ def find_all() -> list[Environment]:
     return found
 
 
+def stop(environment: Environment) -> None:
+    name = environment.name
+    with state.lock(name, f"cannot stop {name}: it is in use"):
+        lxd.run("stop", name)
+
+
 def purge(environment: Environment) -> None:
     name = environment.name
     with state.lock(name, f"cannot delete {name}: it is in use"):

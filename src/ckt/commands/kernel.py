@@ -13,6 +13,7 @@ from git_ckt.errors import CktError
 
 from ckt import environment, incremental, state
 from ckt.clean import clean as clean_tree
+from ckt.environment import Environment
 from ckt.state import Build, Outcome
 from ckt.tree import KernelTree, find_codename, find_tree, read_tree
 from ckt.workspace import open_workspace
@@ -34,6 +35,17 @@ TreeSeries = Annotated[
 TreeKernel = Annotated[
     str | None,
     typer.Argument(metavar="kernel", help='Cloned kernel. The leading "linux-" is optional.'),
+]
+
+
+# Argument of the commands that work on existing build environments.
+EnvironmentSeries = Annotated[
+    str | None,
+    typer.Argument(
+        metavar="series",
+        help='Series version or codename, or "." to use the name of the current directory. '
+        "Acts on the environments of all series if omitted.",
+    ),
 ]
 
 
@@ -140,27 +152,27 @@ def clean(
 
 
 @app.command()
-def purge(
-    series: Annotated[
-        str | None,
-        typer.Argument(
-            metavar="series",
-            help='Series version or codename, or "." to use the name of the current directory. '
-            "Deletes the environments of all series if omitted.",
-        ),
-    ] = None,
-    series_file: git_kernel.SeriesFile = None,
-) -> None:
+def stop(series: EnvironmentSeries = None, series_file: git_kernel.SeriesFile = None) -> None:
+    """Stop the containers of build environments, to free their memory.
+
+    Nothing is deleted. Builds start the container again when they need it.
+    """
+    environments = _select_environments(series, series_file)
+    running = [e for e in environments if e.status == "running"]
+    if not running:
+        output.info("No build environments are running.")
+    for found in running:
+        environment.stop(found)
+        output.info(f"Stopped {found.name}.")
+
+
+@app.command()
+def purge(series: EnvironmentSeries = None, series_file: git_kernel.SeriesFile = None) -> None:
     """Delete build environments.
 
     Build output is kept, use "ckt kernel clean" for that. LXD stays set up.
     """
-    environments = environment.find_all()
-    if series:
-        codename = find_codename(series, series_file)
-        environments = [e for e in environments if e.series == codename]
-        if not environments:
-            raise CktError(f"cannot find a build environment for {codename}")
+    environments = _select_environments(series, series_file)
     if not environments:
         output.info("No build environments to delete.")
     for found in environments:
@@ -202,6 +214,16 @@ def build_status(
         show_headers=not no_headers,
         empty="No builds.",
     )
+
+
+def _select_environments(series: str | None, series_file: Path | None) -> list[Environment]:
+    environments = environment.find_all()
+    if series:
+        codename = find_codename(series, series_file)
+        environments = [e for e in environments if e.series == codename]
+        if not environments:
+            raise CktError(f"cannot find a build environment for {codename}")
+    return environments
 
 
 def _select_tree(series: str | None, kernel: str | None) -> KernelTree:
