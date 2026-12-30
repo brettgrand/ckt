@@ -6,6 +6,10 @@ A command-line tool to simplify Canonical Kernel Team (CKT) operations.
 
 Requires Python 3.12 or later, the default in Ubuntu 24.04 LTS (noble).
 
+    uv tool install git+https://github.com/brettgrand/ckt
+
+To install from a clone instead, so that changes to it take effect immediately:
+
     uv tool install --editable .
 
 ## Usage
