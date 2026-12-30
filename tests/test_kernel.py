@@ -7,7 +7,7 @@ import pytest
 from git_ckt import git
 from git_ckt.errors import CktError
 
-from ckt import state
+from ckt import incremental, state
 from ckt.tree import find_tree, read_tree
 
 # Records its arguments, and plays the part of LXD.
@@ -29,7 +29,7 @@ elif args[:2] == ["image", "info"]:
     sys.exit(args[2] != "ubuntu:resolute")
 elif command[:1] == ["find"] and "-delete" not in command:
     print(command[1] + "/linux-image.deb")
-elif command[:1] in (["fakeroot"], ["debian/rules"], ["apt-get"]):
+elif command[:1] in (["fakeroot"], ["debian/rules"], ["make"], ["apt-get"]):
     print("command output")
     sys.exit(2 if (state / "fail").read_text() in command else 0)
 elif args[:2] == ["file", "pull"]:
@@ -391,3 +391,116 @@ def test_status_without_lxd(ckt, tmp_path, monkeypatch):
     code, _, err = ckt("kernel", "build-status")
     assert code == 0
     assert "warning: cannot list build environments" in err
+
+
+def write_stamps(tree, version="7.0.0-1.1"):
+    """Leave behind what a finished build does."""
+    (tree / "debian/control").write_text("Package: bpftool\n")
+    (tree / "debian/changelog").write_text(f"linux-aws ({version}) resolute; urgency=medium\n")
+    stamps = tree / "debian/stamps"
+    stamps.mkdir()
+    for name in (
+        *("prepare-perarch", "build-perarch", "install-arch-headers", "install-headers"),
+        *("prepare-aws", "build-aws", "install-aws"),
+    ):
+        (stamps / f"stamp-{name}").touch()
+    return stamps
+
+
+def makes(state):
+    return [c for c in commands(state) if c[0] in ("make", "debian/rules")]
+
+
+def test_incremental(ckt, lxc, built):
+    stamps = write_stamps(built)
+    (lxc / "calls").write_text("")
+    code, out, err = ckt("kernel", "build", ".", "aws", "--incremental")
+    assert code == 0, err
+    assert [c[-2:] for c in makes(lxc)] == [["binary-headers", "ckt-binary"]]
+    assert not any(c[0] == "apt-get" for c in commands(lxc))
+    # The tools and the configuration are kept.
+    assert sorted(p.name for p in stamps.iterdir()) == [
+        "stamp-build-perarch",
+        "stamp-install-arch-headers",
+        "stamp-prepare-aws",
+        "stamp-prepare-perarch",
+    ]
+
+
+def test_incremental_after_config_change(ckt, lxc, built):
+    stamps = write_stamps(built)
+    config = built / "debian.aws/config/annotations"
+    config.parent.mkdir()
+    config.touch()
+    os.utime(config, (2**32, 2**32))
+    assert ckt("kernel", "build", ".", "aws", "--incremental")[0] == 0
+    assert not (stamps / "stamp-prepare-aws").exists()
+    assert (stamps / "stamp-prepare-perarch").exists()
+
+
+def test_incremental_without_earlier_build(ckt, lxc, tree):
+    code, _, err = ckt("kernel", "build", ".", "aws", "--incremental")
+    assert (code, "doing a full one" in err) == (0, True)
+    assert [c[1] for c in makes(lxc)] == ["clean", "binary-headers"]
+
+
+@pytest.mark.parametrize("option", [["--incremental"], ["--compile", "."]])
+def test_output_of_another_version_is_kept(ckt, lxc, built, option):
+    stamps = write_stamps(built, version="6.0.0-1.1")
+    (lxc / "calls").write_text("")
+    code, _, err = ckt("kernel", "build", ".", "aws", *option)
+    assert (code, "6.0.0-1.1" in err) == (1, True)
+    assert (stamps / "stamp-build-aws").exists()
+    assert commands(lxc) == []
+
+
+def test_compile(ckt, lxc, built):
+    stamps = write_stamps(built)
+    (built / "drivers/net").mkdir(parents=True)
+    (built / "drivers/net/dummy.c").touch()
+    module = built / "debian/build/build-aws/drivers/net/dummy.ko"
+    module.parent.mkdir(parents=True)
+    module.touch()
+    (lxc / "calls").write_text("")
+    code, out, err = ckt(
+        *("kernel", "build", ".", "aws", "--compile", "drivers/net"),
+        *("--compile", "drivers/net/dummy.c", "--compile", "drivers/net/dummy.ko"),
+    )
+    assert (code, out) == (0, f"{module}\n"), err
+    assert "command output" in err
+    [make] = [c for c in calls(lxc) if "ckt-compile" in c]
+    assert "--env=CKT_COMPILE=drivers/net/ drivers/net/dummy.o drivers/net/dummy.ko" in make
+    assert len(makes(lxc)) == 1
+    assert (stamps / "stamp-build-aws").exists()
+    assert status_rows(ckt)[1][3] == "built"
+
+
+def test_compile_in_a_new_tree(ckt, lxc, tree):
+    assert ckt("kernel", "build", ".", "aws", "--compile", ".")[0] == 0
+    assert [c[1] for c in makes(lxc)] == ["clean", "-f"]
+    assert status_rows(ckt)[1][3] == "compiled"
+    assert ckt("kernel", "clean", ".", "aws")[0] == 0
+    assert not (tree.parent / "debs").exists()
+
+
+def test_failed_compile(ckt, lxc, built):
+    write_stamps(built)
+    (lxc / "fail").write_text("ckt-compile")
+    code, _, err = ckt("kernel", "build", ".", "aws", "--compile", ".")
+    assert code == 1
+    assert err.count("command output") == 1
+    code, _, err = ckt("--quiet", "kernel", "build", ".", "aws", "--compile", ".")
+    assert err.count("command output") == 1
+
+
+@pytest.mark.parametrize(
+    "path", ["/etc", "../x", "nope", "nope/x.o", "a b", "$(x)", "debian/rules"]
+)
+def test_bad_compile_path(tree, path):
+    with pytest.raises(CktError, match="cannot compile"):
+        incremental.make_goal(tree, path)
+
+
+def test_compile_excludes_other_modes(ckt):
+    assert ckt("kernel", "build", "--compile", ".", "--incremental")[0] == 2
+    assert ckt("kernel", "build", "--compile", ".", "--targets", "clean")[0] == 2

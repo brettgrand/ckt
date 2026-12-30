@@ -56,7 +56,8 @@ current directory, which can be any Ubuntu kernel tree:
 
 - The tree is built as it is, including uncommitted changes, for the architecture
   of this machine. The series comes from the changelog.
-- Each build starts with `debian/rules clean`. There are no incremental builds.
+- Each build starts with `debian/rules clean`, except for the
+  [faster ones](#iterating-on-a-kernel) below.
 - `--targets` are targets of `debian/rules`, by default `binary-headers` and
   `binary-debs`: the headers, and all architecture-dependent packages.
 - Packages go into `debs/<source>_<version>` next to the tree, along with
@@ -64,6 +65,32 @@ current directory, which can be any Ubuntu kernel tree:
 - The packages do not depend on `linux-main-modules-*`, as there are none that
   match a local build.
 - Build dependencies that are only in this tree are added to the container.
+
+### Iterating on a kernel
+
+After a change to a tree that has been built, compile only part of it, to see whether
+that works:
+
+    ckt kernel build --compile drivers/net/can
+    ckt kernel build --compile drivers/net/dummy.ko       # prints the path of the module
+    ckt kernel build --compile .                          # the kernel and all modules
+
+Paths are relative to the kernel tree. Directories are compiled, but their modules are
+not linked: use the path of a `.ko` for that. No packages are built. The output of the
+compiler is shown, and also goes into `compile.log`.
+
+To install and test the changes, rebuild the packages:
+
+    ckt kernel build --incremental
+
+This only compiles what changed, and also continues a build that failed or was
+interrupted. It leaves out the packages with tools, such as `linux-perf`, so do a full
+build after a change to those.
+
+Both apply changes to the kernel configuration, and compile everything if there is no
+earlier build. If the version in the changelog changed, a full build is needed.
+
+These are for local iteration. Do a full build before relying on the result.
 
 ### Checking and cleaning up builds
 

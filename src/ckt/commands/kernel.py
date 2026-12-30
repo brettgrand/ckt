@@ -11,22 +11,16 @@ from git_ckt.commands import kernel as git_kernel
 from git_ckt.commands.common import split_list
 from git_ckt.errors import CktError
 
-from ckt import environment, state
+from ckt import environment, incremental, state
 from ckt.clean import clean as clean_tree
-from ckt.environment import APT_ENV
-from ckt.lxd import Container
 from ckt.state import Build, Outcome
-from ckt.tree import KernelTree, find_codename, find_tree, needs_root, read_tree
+from ckt.tree import KernelTree, find_codename, find_tree, read_tree
+from ckt.workspace import open_workspace
 
 app = typer.Typer(help="Build Ubuntu kernels and manage their trees.", no_args_is_help=True)
 app.add_typer(git_kernel.app, name="git", help='Manage kernel trees, as "git ckt kernel" does.')
 
-DEFAULT_TARGETS = "binary-headers,binary-debs"
-
-# The linux-main-modules-* packages are not built from the kernel tree, so there are
-# none that match a local build.
-BUILD_ENV = {"do_linux_main_modules_depends": "false"}
-
+DEFAULT_TARGETS = ["binary-headers", "binary-debs"]
 
 # Arguments of the commands that work on a single tree.
 TreeSeries = Annotated[
@@ -63,17 +57,37 @@ def build(
     series: TreeSeries = None,
     kernel: TreeKernel = None,
     targets: Annotated[
-        str,
+        str | None,
         typer.Option(
-            "--targets", metavar="TARGET,...", help="Targets of debian/rules to build, in order."
+            "--targets",
+            metavar="TARGET,...",
+            help='Targets of debian/rules to build, in order. Defaults to "binary-headers" and '
+            '"binary-debs".',
         ),
-    ] = DEFAULT_TARGETS,
+    ] = None,
+    reuse: Annotated[
+        bool,
+        typer.Option(
+            "--incremental",
+            help="Only rebuild what changed since the last build, and its packages. Leaves out "
+            "the tools, such as perf.",
+        ),
+    ] = False,
+    goals: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--compile",
+            metavar="PATH",
+            help='Only compile a file or directory of the tree, e.g. "drivers/net/can", without '
+            'building packages. Use "." for the kernel and all modules. Can be repeated.',
+        ),
+    ] = None,
     output_path: Annotated[
         Path | None,
         typer.Option(
             "--output",
             metavar="PATH",
-            help="Directory for the packages and the build log. Defaults to "
+            help="Directory for the packages and the logs. Defaults to "
             '"debs/<source>_<version>" next to the tree.',
         ),
     ] = None,
@@ -81,10 +95,13 @@ def build(
     """Build the packages of a kernel in an LXD container.
 
     Builds the files in the tree as they are, including uncommitted changes, for the
-    architecture of this machine. Each build starts with "debian/rules clean".
+    architecture of this machine. Starts with "debian/rules clean", unless --incremental
+    or --compile is used to continue from the last build.
 
     Create the container first with "ckt kernel build-setup <series>".
     """
+    if goals and (reuse or targets):
+        raise typer.BadParameter("--compile cannot be used with --incremental or --targets")
     if os.getuid() == 0:
         raise CktError("cannot build as root: run ckt as the owner of the tree")
     tree = _select_tree(series, kernel)
@@ -92,7 +109,10 @@ def build(
     destination = (output_path or default_output).resolve()
     busy = f"cannot build {tree.path}: a build is running"
     with environment.in_use(tree.series), state.lock(state.tree_lock(tree.path), busy):
-        _build(tree, split_list(targets), destination)
+        if goals:
+            _compile(tree, [incremental.make_goal(tree.path, g) for g in goals], destination)
+        else:
+            _build(tree, split_list(targets) if targets else None, destination, reuse=reuse)
 
 
 @app.command()
@@ -190,29 +210,50 @@ def _select_tree(series: str | None, kernel: str | None) -> KernelTree:
     return read_tree(find_tree(series, kernel) if series else Path.cwd())
 
 
-def _build(tree: KernelTree, targets: list[str], destination: Path) -> None:
-    log = destination / "build.log"
-    container = environment.find_environment(tree.series, log)
+def _create_log(destination: Path, name: str) -> Path:
+    log = destination / name
     try:
         destination.mkdir(parents=True, exist_ok=True)
         log.write_bytes(b"")
     except OSError as e:
         raise CktError(f"cannot write to {destination}: {e}") from e
+    return log
 
-    previous = state.find_build(tree.path)
-    build = Build(
+
+def _new_build(tree: KernelTree, destination: Path, previous: Build | None) -> Build:
+    return Build(
         *(str(tree.path), tree.source, tree.version, tree.series, str(destination)),
         files=previous.files if previous else {},
     )
-    files = build.files.setdefault(str(destination), [])
-    files += [log.name] if log.name not in files else []
+
+
+def _build(tree: KernelTree, targets: list[str] | None, destination: Path, *, reuse: bool) -> None:
+    container = environment.find_environment(tree.series, destination / "build.log")
+    if reuse and not incremental.can_reuse(tree):
+        output.info("No build to continue from, doing a full one.")
+        reuse = False
+    log = _create_log(destination, "build.log")
+    build = _new_build(tree, destination, state.find_build(tree.path))
+    build.add_files(log.name)
     build.save()
     output.info(f"Building {tree.source} {tree.version} for {tree.series}. Log: {log}")
     try:
-        packages = _build_packages(tree, targets, container)
+        with open_workspace(container, tree) as workspace:
+            if reuse:
+                incremental.refresh_config(tree)
+                incremental.discard_flavours(tree)
+                output.info("Building what changed.")
+            else:
+                workspace.prepare()
+                output.info(f"Building {', '.join(targets or DEFAULT_TARGETS)}.")
+            if reuse and not targets:
+                workspace.build_flavours()
+            else:
+                workspace.run_rules(*(targets or DEFAULT_TARGETS))
+            packages = workspace.packages()
         names = [Path(package).name for package in packages]
         # Record them first, so that they can be cleaned if copying fails.
-        files += [name for name in names if name not in files]
+        build.add_files(*names)
         build.save()
         if packages:
             container.pull(packages, destination)
@@ -228,42 +269,36 @@ def _build(tree: KernelTree, targets: list[str], destination: Path) -> None:
     output.info(f"Built {len(names)} packages into {destination}.")
 
 
-def _build_packages(tree: KernelTree, targets: list[str], container: Container) -> list[str]:
-    """Build in the container, and return the paths of the packages there."""
-    # Trees of the same series share a container, so keep their files apart.
-    tree_id = state.tree_id(tree.path)
-    work = f"/build/{tree_id}"
-    source = f"{work}/linux"
-    uid, gid = os.getuid(), os.getgid()
-
-    container.start()
-    # The packages are written to the directory above the tree.
-    container.execute("install", "-d", "-o", str(uid), "-g", str(gid), work)
-    container.execute("find", work, "-maxdepth", "1", "-type", "f", "-delete")
-
-    # Running all of a build with fakeroot is slow. Where the packaging does not need
-    # that, it still calls fakeroot by itself for DKMS modules.
-    fakeroot = ["fakeroot"] if needs_root(tree.path) else []
-
-    def rules(*names: str) -> None:
-        container.execute(
-            *(*fakeroot, "debian/rules", *names),
-            uid=uid,
-            gid=gid,
-            cwd=source,
-            env={"HOME": work, **BUILD_ENV},
-        )
-
-    with container.mounted(f"tree-{tree_id}", tree.path, source):
-        output.info("Installing build dependencies.")
-        container.execute("apt-get", "update", env=APT_ENV)
-        rules("clean")
-        container.execute(
-            *("apt-get", "build-dep", "-y", "--no-install-recommends", source), env=APT_ENV
-        )
-        output.info(f"Building {', '.join(targets)}.")
-        rules(*targets)
-    return container.list_files(work, "*.deb", "*.ddeb")
+def _compile(tree: KernelTree, goals: list[str], destination: Path) -> None:
+    container = environment.find_environment(tree.series, destination / "compile.log")
+    reuse = incremental.can_reuse(tree)
+    log = _create_log(destination, "compile.log")
+    previous = state.find_build(tree.path)
+    build = previous or _new_build(tree, destination, None)
+    build.add_files(log.name, directory=str(destination))
+    build.save()
+    try:
+        with open_workspace(container, tree) as workspace:
+            if reuse:
+                incremental.refresh_config(tree)
+            else:
+                workspace.prepare()
+            workspace.compile(goals)
+    except CktError:
+        # The packages of an earlier build are still there, so leave its outcome.
+        if previous is None:
+            build.outcome = Outcome.FAILED
+        raise
+    else:
+        if previous is None:
+            build.outcome = Outcome.COMPILED
+    finally:
+        build.save()
+    for goal in goals:
+        if goal.endswith(".ko"):
+            for module in sorted(tree.path.glob(f"debian/build/build-*/{goal}")):
+                typer.echo(module)
+    output.info(f"Compiled {', '.join(goals)}.")
 
 
 def _describe(build: Build) -> tuple[str, ...]:

@@ -80,7 +80,7 @@ class Container:
 
     def _wait_until_ready(self) -> None:
         # Wait for the network. The exit status also reflects unrelated warnings.
-        self._popen(["cloud-init", "status", "--wait"], 0, 0, None, {})
+        self._popen(["cloud-init", "status", "--wait"])
 
     def execute(
         self,
@@ -89,12 +89,14 @@ class Container:
         gid: int = 0,
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
+        show: bool = False,
     ) -> None:
-        """Run a command, as root by default. Its output is shown if verbose."""
-        returncode = self._popen(command, uid, gid, cwd, env or {})
+        """Run a command, as root by default. Its output is shown if verbose, or always."""
+        returncode = self._popen(command, uid, gid, cwd, env or {}, show)
         if returncode != 0:
             message = f'cannot run "{shlex.join(command)}" (exit status {returncode})'
-            tail = self.log.read_text(errors="replace").splitlines()[-LOG_TAIL:]
+            lines = self.log.read_text(errors="replace").splitlines()
+            tail = [] if show and not output.is_quiet() else lines[-LOG_TAIL:]
             raise CktError("\n".join([message, *tail, f"The full log is in {self.log}."]))
 
     @contextmanager
@@ -125,15 +127,24 @@ class Container:
         )
         return sorted(found.splitlines())
 
+    def push(self, source: Path, target: str) -> None:
+        run("file", "push", "--mode=0644", str(source), f"{self.name}{target}")
+
     def pull(self, files: Sequence[str], target: Path) -> None:
         run("file", "pull", *(f"{self.name}{path}" for path in files), f"{target}/")
 
     def _popen(
-        self, command: Sequence[str], uid: int, gid: int, cwd: str | None, env: Mapping[str, str]
+        self,
+        command: Sequence[str],
+        uid: int = 0,
+        gid: int = 0,
+        cwd: str | None = None,
+        env: Mapping[str, str] | None = None,
+        show: bool = False,
     ) -> int:
         args = ["lxc", "exec", self.name, f"--user={uid}", f"--group={gid}"]
         args += [f"--cwd={cwd}"] if cwd else []
-        args += [f"--env={key}={value}" for key, value in env.items()]
+        args += [f"--env={key}={value}" for key, value in (env or {}).items()]
         args += ["--", *command]
         output.debug(shlex.join(args))
         with self.log.open("ab") as log:
@@ -152,5 +163,6 @@ class Container:
             with process:
                 for line in process.stdout:
                     log.write(line)
-                    output.verbose(line.decode(errors="replace").rstrip())
+                    display = output.info if show else output.verbose
+                    display(line.decode(errors="replace").rstrip())
         return process.returncode

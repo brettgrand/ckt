@@ -16,6 +16,8 @@ from git_ckt.errors import CktError
 class Outcome(StrEnum):
     BUILDING = "building"
     BUILT = "built"
+    COMPILED = "compiled"
+    """Compiled without ever building packages."""
     FAILED = "failed"
     INTERRUPTED = "interrupted"
     """Recorded as building, but no longer running."""
@@ -43,8 +45,15 @@ class Build:
         except OSError as e:
             raise CktError(f"cannot write to {path}: {e}") from e
 
+    def add_files(self, *names: str, directory: str | None = None) -> None:
+        """Record files in the output directory, or in another one."""
+        files = self.files.setdefault(directory or self.output, [])
+        files += [name for name in names if name not in files]
+
     def current_outcome(self) -> Outcome:
-        if self.outcome == Outcome.BUILDING and not is_locked(tree_lock(Path(self.tree))):
+        if is_locked(tree_lock(Path(self.tree))):
+            return Outcome.BUILDING
+        if self.outcome == Outcome.BUILDING:
             return Outcome.INTERRUPTED
         return Outcome(self.outcome)
 
