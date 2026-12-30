@@ -9,6 +9,7 @@ from git_ckt import output
 from git_ckt.errors import CktError
 from git_ckt.output import Verbosity
 
+from ckt import progress
 from ckt.commands import kernel
 
 PROG = "ckt"
@@ -48,7 +49,10 @@ def global_options(
         raise typer.BadParameter(
             "--quiet, --brief, --verbose and --verbosity are mutually exclusive"
         )
-    output.set_verbosity(levels[0] if levels else Verbosity.BRIEF)
+    level = levels[0] if levels else Verbosity.BRIEF
+    output.set_verbosity(level)
+    # There is nothing to show if quiet, and the output itself is shown if verbose.
+    progress.allow(level is Verbosity.BRIEF)
 
 
 @app.command("help")

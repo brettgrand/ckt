@@ -32,7 +32,7 @@ elif args[:2] == ["image", "info"]:
 elif command[:1] == ["find"] and "-delete" not in command:
     print(command[1] + "/linux-image.deb")
 elif command[:1] in (["fakeroot"], ["debian/rules"], ["make"], ["apt-get"]):
-    print("command output")
+    print("command output\\n  CC      a.o\\n  LD      b.o")
     sys.exit(2 if (state / "fail").read_text() in command else 0)
 elif args[:2] == ["file", "pull"]:
     for path in args[2:-1]:
@@ -533,3 +533,17 @@ def test_stop(ckt, lxc, series_file):
     code, _, err = ckt(*arguments)
     assert (code, "No build environments are running" in err) == (0, True)
     assert calls(lxc)[-1][0] == "list"
+
+
+def test_steps_of_full_builds_are_recorded(ckt, lxc, built):
+    assert state.find_build(built).steps == 2
+    write_stamps(built)
+    build = state.find_build(built)
+    build.steps = 40
+    build.save()
+    # Neither says how long a full build is.
+    assert ckt("kernel", "build", ".", "aws", "--incremental")[0] == 0
+    assert ckt("kernel", "build", ".", "aws", "--targets", "binary-aws")[0] == 0
+    assert state.find_build(built).steps == 40
+    assert ckt("kernel", "build", ".", "aws")[0] == 0
+    assert state.find_build(built).steps == 2

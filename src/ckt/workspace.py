@@ -11,6 +11,7 @@ from git_ckt import output
 from ckt import state
 from ckt.environment import APT_ENV
 from ckt.lxd import Container
+from ckt.progress import Steps
 from ckt.tree import KernelTree, needs_root
 
 # The linux-main-modules-* packages are not built from the kernel tree, so there are
@@ -41,9 +42,9 @@ class Workspace:
             *("apt-get", "build-dep", "-y", "--no-install-recommends", self.source), env=APT_ENV
         )
 
-    def run_rules(self, *targets: str) -> None:
+    def run_rules(self, *targets: str, steps: Steps | None = None) -> None:
         """Run targets of debian/rules."""
-        self._run("debian/rules", *targets)
+        self._run("debian/rules", *targets, steps=steps)
 
     def compile(self, goals: list[str]) -> None:
         """Run make for the kernel in the existing build output, showing what it prints."""
@@ -52,9 +53,9 @@ class Workspace:
         env = {"CKT_COMPILE": " ".join(goals), "CKT_MODPOST": modpost}
         self._run(*self._extra_rules("ckt-compile"), env=env, show=True)
 
-    def build_flavours(self) -> None:
+    def build_flavours(self, steps: Steps) -> None:
         """Build the packages of all flavours, but not those shared between them."""
-        self._run(*self._extra_rules("binary-headers", "ckt-binary"))
+        self._run(*self._extra_rules("binary-headers", "ckt-binary"), steps=steps)
 
     def packages(self) -> list[str]:
         """Return the paths of the packages in the container."""
@@ -65,7 +66,13 @@ class Workspace:
         self.container.push(EXTRA_RULES, path)
         return ["make", "-f", "debian/rules", "-f", path, *targets]
 
-    def _run(self, *command: str, env: dict[str, str] | None = None, show: bool = False) -> None:
+    def _run(
+        self,
+        *command: str,
+        env: dict[str, str] | None = None,
+        show: bool = False,
+        steps: Steps | None = None,
+    ) -> None:
         # Running all of a build with fakeroot is not needed for most trees. For DKMS
         # modules, their packaging still calls fakeroot by itself.
         fakeroot = ["fakeroot"] if needs_root(self.tree.path) else []
@@ -76,6 +83,7 @@ class Workspace:
             cwd=self.source,
             env={"HOME": self.directory, **BUILD_ENV, **(env or {})},
             show=show,
+            steps=steps,
         )
 
 

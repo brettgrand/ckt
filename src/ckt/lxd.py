@@ -12,6 +12,8 @@ from typing import Any
 from git_ckt import output
 from git_ckt.errors import CktError
 
+from ckt.progress import StatusLine, Steps
+
 # Lines of the log to show when a command in a container fails.
 LOG_TAIL = 20
 
@@ -90,9 +92,13 @@ class Container:
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
         show: bool = False,
+        steps: Steps | None = None,
     ) -> None:
-        """Run a command, as root by default. Its output is shown if verbose, or always."""
-        returncode = self._popen(command, uid, gid, cwd, env or {}, show)
+        """Run a command, as root by default. Its output is shown if verbose, or always.
+
+        Otherwise, a status line shows that it is running.
+        """
+        returncode = self._popen(command, uid, gid, cwd, env, show, steps)
         if returncode != 0:
             message = f'cannot run "{shlex.join(command)}" (exit status {returncode})'
             lines = self.log.read_text(errors="replace").splitlines()
@@ -141,6 +147,7 @@ class Container:
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
         show: bool = False,
+        steps: Steps | None = None,
     ) -> int:
         args = ["lxc", "exec", self.name, f"--user={uid}", f"--group={gid}"]
         args += [f"--cwd={cwd}"] if cwd else []
@@ -160,9 +167,11 @@ class Container:
             except OSError as e:
                 raise CktError(f"cannot run lxc: {e}") from e
             # On Ctrl+C, leaving this block waits for lxc, which gets the signal too.
-            with process:
+            display = output.info if show else output.verbose
+            with process, StatusLine(steps, enabled=not show) as status:
                 for line in process.stdout:
                     log.write(line)
-                    display = output.info if show else output.verbose
-                    display(line.decode(errors="replace").rstrip())
+                    text = line.decode(errors="replace").rstrip()
+                    status.update(text)
+                    display(text)
         return process.returncode

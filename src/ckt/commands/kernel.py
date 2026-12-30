@@ -14,6 +14,7 @@ from git_ckt.errors import CktError
 from ckt import environment, incremental, state
 from ckt.clean import clean as clean_tree
 from ckt.environment import Environment
+from ckt.progress import Steps, count_steps
 from ckt.state import Build, Outcome
 from ckt.tree import KernelTree, find_codename, find_tree, read_tree
 from ckt.workspace import open_workspace
@@ -246,6 +247,7 @@ def _new_build(tree: KernelTree, destination: Path, previous: Build | None) -> B
     return Build(
         *(str(tree.path), tree.source, tree.version, tree.series, str(destination)),
         files=previous.files if previous else {},
+        steps=previous.steps if previous else 0,
     )
 
 
@@ -254,8 +256,15 @@ def _build(tree: KernelTree, targets: list[str] | None, destination: Path, *, re
     if reuse and not incremental.can_reuse(tree):
         output.info("No build to continue from, doing a full one.")
         reuse = False
+    previous = state.find_build(tree.path)
+    # Builds by earlier versions of ckt have no steps recorded.
+    known = previous.steps or count_steps(Path(previous.output) / "build.log") if previous else 0
     log = _create_log(destination, "build.log")
-    build = _new_build(tree, destination, state.find_build(tree.path))
+    build = _new_build(tree, destination, previous)
+    build.steps = known
+    # Other targets, and the changed files, are an unknown part of a full build.
+    full = not reuse and not targets
+    steps = Steps(known if full else 0)
     build.add_files(log.name)
     build.save()
     output.info(f"Building {tree.source} {tree.version} for {tree.series}. Log: {log}")
@@ -269,9 +278,9 @@ def _build(tree: KernelTree, targets: list[str] | None, destination: Path, *, re
                 workspace.prepare()
                 output.info(f"Building {', '.join(targets or DEFAULT_TARGETS)}.")
             if reuse and not targets:
-                workspace.build_flavours()
+                workspace.build_flavours(steps)
             else:
-                workspace.run_rules(*(targets or DEFAULT_TARGETS))
+                workspace.run_rules(*(targets or DEFAULT_TARGETS), steps=steps)
             packages = workspace.packages()
         names = [Path(package).name for package in packages]
         # Record them first, so that they can be cleaned if copying fails.
@@ -281,6 +290,8 @@ def _build(tree: KernelTree, targets: list[str] | None, destination: Path, *, re
             container.pull(packages, destination)
             container.execute("rm", "-f", *packages)
         build.outcome = Outcome.BUILT
+        if full:
+            build.steps = steps.done
     except CktError:
         build.outcome = Outcome.FAILED
         raise

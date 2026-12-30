@@ -35,6 +35,8 @@ class Build:
     outcome: Outcome = Outcome.BUILDING
     files: dict[str, list[str]] = field(default_factory=dict)
     """Names of the files written to each output directory, also by earlier builds."""
+    steps: int = 0
+    """Of the last full build, or 0 if unknown."""
 
     def save(self) -> None:
         path = _record_path(Path(self.tree))

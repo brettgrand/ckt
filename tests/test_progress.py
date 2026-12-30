@@ -1,0 +1,85 @@
+import io
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from ckt import progress
+from ckt.progress import StatusLine, Steps, count_steps, is_step
+
+
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    stream = Terminal()
+    # pytest replaces sys.stderr itself again before running the test.
+    monkeypatch.setattr(progress, "sys", SimpleNamespace(stderr=stream))
+    monkeypatch.setattr(progress, "INTERVAL", 0.01)
+    progress.allow(True)
+    yield stream
+    progress.allow(False)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("  CC      fs/ext4/super.o", True),
+        ("  CC [M]  fs/ext4/super.o", True),
+        ("  RUSTC L rust/core.o", True),
+        ("  SIGN    /build/x.ko", False),
+        ("make[1]: Entering directory", False),
+        ("Debug: stamp", False),
+        ("", False),
+    ],
+)
+def test_is_step(line, expected):
+    assert is_step(line) == expected
+
+
+def test_status_line(terminal):
+    with StatusLine(Steps(4), enabled=True) as status:
+        status.update("  CC      one.o")
+        status.update("  CC      two.o")
+        status.update("")
+        deadline = time.monotonic() + 10
+        while "two.o" not in terminal.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    shown = terminal.getvalue()
+    assert "0:00  [##########----------]  50%  CC two.o" in shown
+    assert shown.endswith("\r\x1b[K")
+    assert "\n" not in shown
+
+
+def test_status_line_fits_and_has_no_control_characters():
+    status = StatusLine(Steps(), enabled=False)
+    status.update("  CC      \x1b[31m\r" + "x" * 100)
+    text = status.text(40)
+    assert text.startswith("0:00  1 steps  CC")
+    assert len(text) == 39
+    assert text.isprintable()
+
+
+def test_never_complete_before_the_end():
+    steps = Steps(1)
+    steps.done = 5
+    assert "99%" in steps.summary()
+
+
+def test_nothing_shown_without_terminal(terminal, monkeypatch):
+    monkeypatch.setattr(terminal, "isatty", lambda: False)
+    with StatusLine(None, enabled=True):
+        time.sleep(0.05)
+    assert terminal.getvalue() == ""
+
+
+def test_count_steps(tmp_path):
+    log = tmp_path / "build.log"
+    assert count_steps(log) == 0
+    log.write_text("  CC      a.o\n")
+    assert count_steps(log) == 0
+    log.write_text("$ debian/rules clean\n  CC      a.o\nother\n  LD      b.o\n")
+    assert count_steps(log) == 2
