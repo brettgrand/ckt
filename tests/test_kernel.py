@@ -1,0 +1,260 @@
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+from git_ckt.errors import CktError
+
+from ckt.tree import find_tree, read_tree
+
+# Records its arguments, and plays the part of LXD.
+FAKE_LXC = """#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+state = Path(os.environ["FAKE_LXC"])
+with (state / "calls").open("a") as f:
+    f.write(json.dumps(args) + "\\n")
+command = args[args.index("--") + 1:] if "--" in args else []
+if args[0] == "list":
+    print((state / "containers").read_text())
+elif args[:2] == ["storage", "list"]:
+    print((state / "pools").read_text())
+elif args[:2] == ["init", "--auto"]:
+    (state / "pools").write_text('[{"name": "default"}]')
+elif args[:2] == ["image", "info"]:
+    sys.exit(args[2] != "ubuntu:resolute")
+elif command[:1] == ["find"] and "-delete" not in command:
+    print(command[1] + "/linux-image.deb")
+elif command[:1] in (["fakeroot"], ["apt-get"]):
+    print("command output")
+    sys.exit(2 if (state / "fail").read_text() in command else 0)
+elif args[:2] == ["file", "pull"]:
+    for path in args[2:-1]:
+        (Path(args[-1]) / Path(path).name).touch()
+"""
+
+
+@pytest.fixture
+def lxc(tmp_path, monkeypatch):
+    """Put a fake lxc on PATH and return its state directory."""
+    state = tmp_path / "lxc"
+    state.mkdir()
+    set_container(state, "Running")
+    (state / "pools").write_text('[{"name": "default"}]')
+    (state / "fail").write_text("nothing")
+    (state / "calls").touch()
+    program = state / "bin/lxc"
+    program.parent.mkdir()
+    program.write_text(FAKE_LXC)
+    program.chmod(program.stat().st_mode | stat.S_IXUSR)
+    (program.parent / "lxd").symlink_to(program)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PATH", f"{program.parent}:{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_LXC", str(state))
+    return state
+
+
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    """Create a kernel tree in a series directory and change to the latter."""
+    path = tmp_path / "resolute/linux-aws/linux"
+    (path / "debian").mkdir(parents=True)
+    (path / "debian/debian.env").write_text("DEBIAN=debian.aws\n")
+    (path / "debian.aws").mkdir()
+    write_changelog(path, "linux-aws (7.0.0-1.1) resolute; urgency=medium\n")
+    monkeypatch.chdir(tmp_path / "resolute")
+    return path
+
+
+def set_container(state: Path, status: str, ready: bool = True) -> None:
+    config = {"user.ckt-ready": "true"} if ready else {}
+    (state / "containers").write_text(json.dumps([{"status": status, "config": config}]))
+
+
+def write_changelog(tree: Path, text: str) -> None:
+    (tree / "debian.aws/changelog").write_text(text)
+
+
+def calls(state: Path) -> list[list[str]]:
+    return [json.loads(line) for line in (state / "calls").read_text().splitlines()]
+
+
+def commands(state: Path) -> list[list[str]]:
+    """Return the commands run in the container."""
+    return [c[c.index("--") + 1 :] for c in calls(state) if c[0] == "exec"]
+
+
+def test_git_runs_git_ckt(ckt, tmp_path):
+    series_file = tmp_path / "series.yaml"
+    series_file.write_text("'26.04': {codename: resolute, sources: {linux: {}, linux-aws: {}}}")
+    code, out, _ = ckt("kernel", "git", "clone", "resolute", "--series-file", str(series_file))
+    assert (code, out) == (0, "linux\nlinux-aws\n")
+
+
+def test_git_help(ckt):
+    code, out, _ = ckt("help", "kernel", "git", "clone")
+    assert code == 0
+    assert "ckt kernel git clone" in out
+
+
+def test_build(ckt, lxc, tree):
+    code, out, err = ckt("kernel", "build", ".", "aws")
+    debs = tree.parent / "debs/linux-aws_7.0.0-1.1"
+    assert (code, out) == (0, f"{debs / 'linux-image.deb'}\n"), err
+    assert (debs / "linux-image.deb").exists()
+    assert "command output" in (debs / "build.log").read_text()
+    assert "command output" not in err
+
+    run = [c for c in commands(lxc) if c[0] in ("fakeroot", "apt-get")]
+    assert [c[1:3] for c in run] == [
+        ["update"],
+        ["debian/rules", "clean"],
+        ["build-dep", "-y"],
+        ["debian/rules", "binary-headers"],
+    ]
+    builds = [c for c in calls(lxc) if "fakeroot" in c and c[0] == "exec" and "apt-get" not in c]
+    assert all(f"--user={os.getuid()}" in c for c in builds)
+
+
+def test_build_current_directory(ckt, lxc, tree, monkeypatch, tmp_path):
+    monkeypatch.chdir(tree)
+    code, _, _ = ckt(
+        *("--verbose", "kernel", "build", "--targets", "binary-aws", "--output", str(tmp_path))
+    )
+    assert code == 0
+    assert (tmp_path / "linux-image.deb").exists()
+    assert ["fakeroot", "debian/rules", "binary-aws"] in commands(lxc)
+
+
+@pytest.mark.parametrize(("status", "started"), [("Running", False), ("Stopped", True)])
+def test_build_starts_container(ckt, lxc, tree, status, started):
+    set_container(lxc, status)
+    assert ckt("kernel", "build", ".", "aws")[0] == 0
+    assert (["start", "ckt-resolute"] in calls(lxc)) == started
+    assert not any(c[0] == "launch" for c in calls(lxc))
+
+
+def test_failed_build_shows_log_and_unmounts(ckt, lxc, tree):
+    (lxc / "fail").write_text("binary-headers")
+    code, out, err = ckt("--quiet", "kernel", "build", ".", "aws")
+    assert (code, out) == (1, "")
+    assert "(exit status 2)" in err
+    assert "command output" in err
+    assert "build.log" in err
+    assert calls(lxc)[-1][:3] == ["config", "device", "remove"]
+
+
+def test_never_deletes_below_the_mounted_tree(ckt, lxc, tree):
+    assert ckt("kernel", "build", ".", "aws")[0] == 0
+    for command in commands(lxc):
+        if "-delete" in command:
+            assert command[2:6] == ["-maxdepth", "1", "-type", "f"]
+        if command[0] == "rm":
+            assert command[1] == "-f"
+            assert all(path.endswith(".deb") for path in command[2:])
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_build_without_environment(ckt, lxc, tree, partial):
+    if partial:
+        set_container(lxc, "Running", ready=False)
+    else:
+        (lxc / "containers").write_text("[]")
+    code, _, err = ckt("kernel", "build", ".", "aws")
+    assert code == 1
+    assert '"ckt kernel build-setup resolute"' in err
+    assert commands(lxc) == []
+    assert not (tree.parent / "debs").exists()
+
+
+@pytest.fixture
+def series_file(tmp_path):
+    path = tmp_path / "series.yaml"
+    path.write_text("{'26.04': {codename: resolute}, '27.04': {codename: next}}")
+    return str(path)
+
+
+def test_setup_creates_everything(ckt, lxc, series_file, tmp_path):
+    (lxc / "containers").write_text("[]")
+    (lxc / "pools").write_text("[]")
+    code, out, err = ckt("kernel", "build-setup", "26.04", "--series-file", series_file)
+    assert (code, out) == (0, ""), err
+    done = calls(lxc)
+    assert done.index(["init", "--auto"]) < done.index(
+        ["launch", "ubuntu:resolute", "ckt-resolute"]
+    )
+    assert [c[1] for c in commands(lxc) if c[0] == "apt-get"] == [
+        "update",
+        "dist-upgrade",
+        "install",
+        "build-dep",
+    ]
+    assert done[-1] == ["config", "set", "ckt-resolute", "user.ckt-ready=true"]
+    assert "command output" in (tmp_path / "state/ckt/build-setup-resolute.log").read_text()
+
+
+def test_setup_updates_existing(ckt, lxc, series_file, tree):
+    """The current directory is called resolute."""
+    set_container(lxc, "Stopped")
+    assert ckt("kernel", "build-setup", ".", "--series-file", series_file)[0] == 0
+    assert ["start", "ckt-resolute"] in calls(lxc)
+    assert not any(c[0] in ("launch", "init") for c in calls(lxc))
+
+
+def test_setup_uses_daily_image_before_release(ckt, lxc, series_file):
+    (lxc / "containers").write_text("[]")
+    assert ckt("kernel", "build-setup", "next", "--series-file", series_file)[0] == 0
+    assert ["launch", "ubuntu-daily:next", "ckt-next"] in calls(lxc)
+
+
+def test_failed_setup_is_not_ready(ckt, lxc, series_file):
+    (lxc / "fail").write_text("build-dep")
+    code, _, err = ckt("kernel", "build-setup", "resolute", "--series-file", series_file)
+    assert code == 1
+    assert "command output" in err
+    assert not any(c[:2] == ["config", "set"] for c in calls(lxc))
+
+
+def test_setup_outside_series_directory(ckt, lxc, series_file, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    code, _, err = ckt("kernel", "build-setup", ".", "--series-file", series_file)
+    assert code == 1
+    assert "not named after a series" in err
+    assert calls(lxc) == []
+
+
+def test_setup_without_lxd(ckt, series_file, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    code, _, err = ckt("kernel", "build-setup", "resolute", "--series-file", series_file)
+    assert code == 1
+    assert "snap install lxd" in err
+
+
+def test_build_needs_kernel_with_series(ckt):
+    assert ckt("kernel", "build", "resolute")[0] == 2
+
+
+def test_build_outside_a_tree(ckt, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    code, _, err = ckt("kernel", "build")
+    assert code == 1
+    assert "not an Ubuntu kernel tree" in err
+
+
+def test_find_tree(tree):
+    assert find_tree(".", "aws") == find_tree(".", "linux-aws") == tree
+    with pytest.raises(CktError):
+        find_tree(".", "gcp")
+
+
+def test_series_of_unreleased_tree(tree):
+    write_changelog(
+        tree,
+        "linux-aws (7.0.0-2.2) UNRELEASED; urgency=medium\n\n  * change\n\n"
+        "linux-aws (7.0.0-1.1) resolute-proposed; urgency=medium\n",
+    )
+    found = read_tree(tree)
+    assert (found.version, found.series) == ("7.0.0-2.2", "resolute")

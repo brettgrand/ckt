@@ -1,0 +1,99 @@
+# ckt
+
+A command-line tool to simplify Canonical Kernel Team (CKT) operations.
+
+## Install
+
+Requires Python 3.12 or later, the default in Ubuntu 24.04 LTS (noble).
+
+    uv tool install --editable .
+
+## Usage
+
+    ckt help
+    ckt help <command>
+    ckt version
+
+Global flags go before the command: `--quiet`, `--brief` (default), `--verbose`,
+or `--verbosity <level>`, which also accepts `debug` and `trace`.
+
+### Managing kernel trees
+
+`ckt kernel git <command>` is the same as `git ckt kernel <command>` of
+[git-ckt](https://github.com/brettgrand/git-ckt#usage), with the same arguments:
+
+    ckt kernel git clone resolute linux --packages linux
+    ckt kernel git status resolute
+
+### Building kernels
+
+Builds run in an [LXD](https://canonical.com/lxd) container, one for each series.
+Create it once:
+
+    ckt kernel build-setup <series>
+
+`<series>` is a version or codename, or `.` inside a directory named after a series.
+
+    ckt kernel build-setup resolute
+
+This creates the container `ckt-<series>` and installs the build dependencies of the
+generic kernel. If LXD has no storage pool yet, it is set up with its defaults, as
+`lxd init --auto` does. LXD has to be installed, and you have to be in the `lxd`
+group. Run the command again to update the container, or if it was interrupted. To
+start over, delete the container first with `lxc delete --force ckt-<series>`.
+
+Then build:
+
+    ckt kernel build [<series> <kernel>] [--targets <target>,...] [--output <path>]
+
+This builds the packages of a cloned kernel, from the directory that
+`ckt kernel git clone` was run in. Without arguments, it builds the tree in the
+current directory, which can be any Ubuntu kernel tree:
+
+    ckt kernel build resolute linux
+    ckt kernel build . aws                                # inside the series directory
+    ckt kernel build                                      # inside the kernel tree
+    ckt kernel build resolute linux --targets binary-generic
+
+- The tree is built as it is, including uncommitted changes, for the architecture
+  of this machine. The series comes from the changelog.
+- Each build starts with `debian/rules clean`. There are no incremental builds.
+- `--targets` are targets of `debian/rules`, by default `binary-headers` and
+  `binary-debs`: the headers, and all architecture-dependent packages.
+- Packages go into `debs/<source>_<version>` next to the tree, along with
+  `build.log`. Use `ckt --verbose kernel build` to see the log during the build.
+- The packages do not depend on `linux-main-modules-*`, as there are none that
+  match a local build.
+- Build dependencies that are only in this tree are added to the container.
+
+## Development
+
+    uv run --python 3.12 pytest
+    uv run --python 3.12 ruff check
+
+To add a command, create `src/ckt/commands/<name>.py` with a plain typer function
+and register it in `src/ckt/cli.py`:
+
+    app.command("<name>")(<module>.<function>)
+
+Commands that act on a kernel belong in `src/ckt/commands/kernel.py`. Follow the
+Canonical CLI standards (DE013).
+
+`ckt` depends on [git-ckt](https://github.com/brettgrand/git-ckt). Use its modules
+instead of duplicating them:
+
+- `git_ckt.errors`: raise `CktError("cannot ...")` for expected failures.
+- `git_ckt.output`: print messages (stderr). Results go to stdout.
+- `git_ckt.git`: run git commands.
+- `git_ckt.series`: read `kernel-series.yaml`.
+
+`uv.lock` pins the git-ckt commit. To move to the latest one:
+
+    uv lock --upgrade-package git-ckt
+
+## License
+
+Copyright 2026 Canonical Ltd.
+
+Licensed under the GNU General Public License, version 3 only. See
+[LICENSE](LICENSE).
