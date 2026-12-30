@@ -76,7 +76,8 @@ that works:
     ckt kernel build --compile .                          # the kernel and all modules
 
 Paths are relative to the kernel tree. Directories are compiled, but their modules are
-not linked: use the path of a `.ko` for that. No packages are built. The output of the
+not linked: use the path of a `.ko` for that. If it uses other modules, those have to
+be compiled already. No packages are built. The output of the
 compiler is shown, and also goes into `compile.log`.
 
 To install and test the changes, rebuild the packages:

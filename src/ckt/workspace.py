@@ -18,6 +18,7 @@ from ckt.tree import KernelTree, needs_root
 BUILD_ENV = {"do_linux_main_modules_depends": "false"}
 
 EXTRA_RULES = Path(__file__).with_name("rules.mk")
+MODPOST = Path(__file__).with_name("modpost.sh")
 
 
 @dataclass(frozen=True)
@@ -46,9 +47,10 @@ class Workspace:
 
     def compile(self, goals: list[str]) -> None:
         """Run make for the kernel in the existing build output, showing what it prints."""
-        self._run(
-            *self._extra_rules("ckt-compile"), env={"CKT_COMPILE": " ".join(goals)}, show=True
-        )
+        modpost = f"{self.directory}/{MODPOST.name}"
+        self.container.push(MODPOST, modpost, mode="0755")
+        env = {"CKT_COMPILE": " ".join(goals), "CKT_MODPOST": modpost}
+        self._run(*self._extra_rules("ckt-compile"), env=env, show=True)
 
     def build_flavours(self) -> None:
         """Build the packages of all flavours, but not those shared between them."""

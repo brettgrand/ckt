@@ -1,6 +1,7 @@
 import json
 import os
 import stat
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from git_ckt.errors import CktError
 
 from ckt import incremental, state
 from ckt.tree import find_tree, read_tree
+from ckt.workspace import MODPOST
 
 # Records its arguments, and plays the part of LXD.
 FAKE_LXC = """#!/usr/bin/env python3
@@ -504,3 +506,19 @@ def test_bad_compile_path(tree, path):
 def test_compile_excludes_other_modes(ckt):
     assert ckt("kernel", "build", "--compile", ".", "--incremental")[0] == 2
     assert ckt("kernel", "build", "--compile", ".", "--targets", "clean")[0] == 2
+
+
+def test_modpost_adds_symbols_of_other_modules(tmp_path):
+    (tmp_path / "scripts/mod").mkdir(parents=True)
+    modpost = tmp_path / "scripts/mod/modpost"
+    modpost.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > arguments\n')
+    modpost.chmod(0o755)
+    symbols = "0x1\ta\tvmlinux\tX\t\n0x2\tb\tnet/one\tX\t\n0x3\tc\tnet/two\tX\t\n"
+    (tmp_path / "Module.symvers").write_text(symbols)
+    (tmp_path / "modules.order").write_text("net/one.o\n")
+    command = ["sh", str(MODPOST), "-o", "Module.symvers", "-T", "modules.order"]
+    subprocess.run(command, cwd=tmp_path, check=True)
+    arguments = (tmp_path / "arguments").read_text().split()
+    assert arguments == ["-i", "ckt.symvers.in", "-o", "ckt.symvers", "-T", "modules.order"]
+    assert (tmp_path / "ckt.symvers.in").read_text() == "0x3\tc\tnet/two\tX\t\n"
+    assert (tmp_path / "Module.symvers").read_text() == symbols

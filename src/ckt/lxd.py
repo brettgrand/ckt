@@ -127,8 +127,8 @@ class Container:
         )
         return sorted(found.splitlines())
 
-    def push(self, source: Path, target: str) -> None:
-        run("file", "push", "--mode=0644", str(source), f"{self.name}{target}")
+    def push(self, source: Path, target: str, mode: str = "0644") -> None:
+        run("file", "push", f"--mode={mode}", str(source), f"{self.name}{target}")
 
     def pull(self, files: Sequence[str], target: Path) -> None:
         run("file", "pull", *(f"{self.name}{path}" for path in files), f"{target}/")
