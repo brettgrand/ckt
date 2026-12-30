@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from ckt import progress
-from ckt.progress import StatusLine, Steps, count_steps, is_step
+from ckt.progress import StatusLine, Steps, count_steps, weigh
 
 
 class Terminal(io.StringIO):
@@ -27,17 +27,22 @@ def terminal(monkeypatch):
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ("  CC      fs/ext4/super.o", True),
-        ("  CC [M]  fs/ext4/super.o", True),
-        ("  RUSTC L rust/core.o", True),
-        ("  SIGN    /build/x.ko", False),
-        ("make[1]: Entering directory", False),
-        ("Debug: stamp", False),
-        ("", False),
+        ("  CC      fs/ext4/super.o", 1),
+        ("  CC [M]  fs/ext4/super.o\n", 1),
+        ("  RUSTC L rust/core.o", 1),
+        ("  LD [M]  fs/ext4/ext4.o", 1),
+        ("  CC [M]  fs/ext4/ext4.mod.o\n", 0.3),
+        ("  LD [M]  fs/ext4/ext4.ko", 0.3),
+        ("  BTF [M] fs/ext4/ext4.ko", 0.3),
+        ("  SIGN    /build/x.ko", 0.05),
+        ("dpkg-deb: building package 'linux-perf' in '../linux-perf.deb'.", 100),
+        ("make[1]: Entering directory", 0),
+        ("Debug: stamp", 0),
+        ("", 0),
     ],
 )
-def test_is_step(line, expected):
-    assert is_step(line) == expected
+def test_weigh(line, expected):
+    assert weigh(line) == expected
 
 
 def test_status_line(terminal):

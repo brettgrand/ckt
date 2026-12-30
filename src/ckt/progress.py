@@ -9,9 +9,15 @@ from pathlib import Path
 from types import TracebackType
 
 # What the kernel build prints for each file, e.g. "  CC [M]  fs/ext4/super.o".
-# Leaves out what is done to all modules within a few minutes at the end, as it would make
-# up a third of the steps.
-_STEP = re.compile(r"^  (?!INSTALL|STRIP|SIGN|ZSTD|BTF)[A-Z][A-Z0-9_]*( \[M\]| [A-Z]{1,2})? +\S")
+_STEP = re.compile(r"^  ([A-Z][A-Z0-9_]*)( \[M\]| [A-Z]{1,2})? +\S")
+
+# How long steps take compared with compiling a file. From the times of two full builds
+# of linux in resolute: 75% for compiling, 17% for finishing the modules, and 8% for
+# installing and packaging them.
+_FINISH_MODULE = 0.3
+_INSTALL = 0.05
+_PACKAGE = 100
+
 BAR_WIDTH = 20
 INTERVAL = 0.2
 
@@ -41,24 +47,34 @@ def count_steps(log: Path, targets: list[str]) -> int:
     }
     if not commands >= {"$ debian/rules clean", f"$ debian/rules {' '.join(targets)}"}:
         return 0
-    return sum(map(is_step, lines))
+    return round(sum(map(weigh, lines)))
 
 
-def is_step(line: str) -> bool:
-    return _STEP.match(line) is not None
+def weigh(line: str) -> float:
+    """Return how much of a build a line of its output stands for, 1 being a compiled file."""
+    if line.startswith("dpkg-deb: building package"):
+        return _PACKAGE
+    step = _STEP.match(line)
+    if not step:
+        return 0
+    if step[1] in ("INSTALL", "STRIP", "SIGN", "ZSTD"):
+        return _INSTALL
+    if step[1] == "BTF" or line.rstrip().endswith((".mod.o", ".ko")):
+        return _FINISH_MODULE
+    return 1
 
 
 class Steps:
-    """Counts the steps of a kernel build."""
+    """Counts the steps of a kernel build, by weight."""
 
     def __init__(self, total: int = 0) -> None:
         self.total = total
         """As many as last time, or 0 if unknown."""
-        self.done = 0
+        self.done = 0.0
 
     def summary(self) -> str:
         if not self.total:
-            return f"{self.done} steps"
+            return f"{int(self.done)} steps"
         # The number differs a little between builds, so do not claim to be finished.
         fraction = min(self.done / self.total, 0.99)
         bar = "#" * int(fraction * BAR_WIDTH)
@@ -81,8 +97,8 @@ class StatusLine:
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def update(self, line: str) -> None:
-        if self._steps and is_step(line):
-            self._steps.done += 1
+        if self._steps:
+            self._steps.done += weigh(line)
         if line.strip():
             self._line = line
 

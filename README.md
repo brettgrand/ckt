@@ -63,8 +63,8 @@ current directory, which can be any Ubuntu kernel tree:
   `binary-debs`: the headers, and all architecture-dependent packages.
 - Packages go into `debs/<source>_<version>` next to the tree, along with
   `build.log`. A progress bar compares the build with the last full one of the same
-  series and kernel, or counts the steps if there is none. Use `ckt --verbose kernel build` to see the
-  whole log instead.
+  series and kernel, or counts the steps if there is none. Use
+  `ckt --verbose kernel build` to see the whole log instead.
 - `--jobs` limits how many jobs run at once, e.g. to run several builds side by side.
   The default is one for each CPU thread.
 - The packages do not depend on `linux-main-modules-*`, as there are none that

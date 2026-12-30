@@ -309,7 +309,7 @@ def _build(
             container.execute("rm", "-f", *packages)
         build.outcome = Outcome.BUILT
         if full:
-            state.save_steps(tree.series, tree.source, steps.done)
+            state.save_steps(tree.series, tree.source, round(steps.done))
     except CktError:
         build.outcome = Outcome.FAILED
         raise
