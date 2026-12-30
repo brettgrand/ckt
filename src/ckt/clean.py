@@ -1,5 +1,6 @@
 """Delete what builds leave behind."""
 
+import re
 import shutil
 from pathlib import Path
 
@@ -47,12 +48,18 @@ def clean(tree: Path) -> None:
 def build_files(tree: Path) -> list[Path]:
     """Return the build output in a tree, leaving out anything that is tracked by git."""
     debian = tree / "debian"
+    control = debian / "control"
+    # Packages are put together in directories with their names, such as "bpftool".
+    text = control.read_text(errors="replace") if control.is_file() else ""
+    packages = [f"{name}/" for name in re.findall(r"^Package: *([a-z0-9.+-]+)", text, re.MULTILINE)]
     found = []
-    for pattern in BUILD_FILES:
+    for pattern in dict.fromkeys([*BUILD_FILES, *packages]):
         for path in sorted(debian.glob(pattern)):
             if pattern.endswith("/") and (path.is_symlink() or not path.is_dir()):
                 continue
-            if not git.run("ls-files", "--", str(path.relative_to(tree)), cwd=tree):
+            if path not in found and not git.run(
+                "ls-files", "--", str(path.relative_to(tree)), cwd=tree
+            ):
                 found.append(path)
     return found
 

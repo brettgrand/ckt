@@ -282,7 +282,9 @@ def built(ckt, lxc, tree):
     (tree / "debian/build/build-aws").mkdir(parents=True)
     (tree / "debian/build/build-aws/vmlinux").write_text("x" * 5000)
     (tree / "debian/linux-image-aws").mkdir()
-    (tree / "debian/control").touch()
+    (tree / "debian/bpftool/usr").mkdir(parents=True)
+    (tree / "debian/bpftool/usr/bpftool").touch()
+    (tree / "debian/control").write_text("Source: linux-aws\n\nPackage: bpftool\n")
     return tree
 
 
@@ -295,6 +297,7 @@ def test_clean(ckt, built):
     assert {p for p in left if not p.startswith(".git/")} == {*source_files, "debian/mine.patch"}
     assert not (built / "debian/build").exists()
     assert not (built / "debian/linux-image-aws").exists()
+    assert not (built / "debian/bpftool").exists()
     assert not (built.parent / "debs").exists()
     assert state.all_builds() == []
 
