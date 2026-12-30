@@ -16,7 +16,7 @@ from ckt.clean import clean as clean_tree
 from ckt.environment import APT_ENV
 from ckt.lxd import Container
 from ckt.state import Build, Outcome
-from ckt.tree import KernelTree, find_codename, find_tree, read_tree
+from ckt.tree import KernelTree, find_codename, find_tree, needs_root, read_tree
 
 app = typer.Typer(help="Build Ubuntu kernels and manage their trees.", no_args_is_help=True)
 app.add_typer(git_kernel.app, name="git", help='Manage kernel trees, as "git ckt kernel" does.')
@@ -241,9 +241,13 @@ def _build_packages(tree: KernelTree, targets: list[str], container: Container) 
     container.execute("install", "-d", "-o", str(uid), "-g", str(gid), work)
     container.execute("find", work, "-maxdepth", "1", "-type", "f", "-delete")
 
+    # Running all of a build with fakeroot is slow. Where the packaging does not need
+    # that, it still calls fakeroot by itself for DKMS modules.
+    fakeroot = ["fakeroot"] if needs_root(tree.path) else []
+
     def rules(*names: str) -> None:
         container.execute(
-            *("fakeroot", "debian/rules", *names),
+            *(*fakeroot, "debian/rules", *names),
             uid=uid,
             gid=gid,
             cwd=source,

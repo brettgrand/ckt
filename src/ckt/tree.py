@@ -47,6 +47,15 @@ def find_tree(series: str, kernel: str) -> Path:
     raise CktError(f'cannot find kernel "{kernel}": not cloned in {root.resolve()}')
 
 
+def needs_root(tree: Path) -> bool:
+    """Return whether debian/rules has to run as root, or with fakeroot."""
+    try:
+        rules = (tree / "debian/rules").read_text(errors="replace")
+    except OSError as e:
+        raise CktError(f"cannot read {tree / 'debian/rules'}: {e}") from e
+    return not re.search(r"^export DEB_RULES_REQUIRES_ROOT\s*:?=\s*no\s*$", rules, re.MULTILINE)
+
+
 def read_tree(path: Path) -> KernelTree:
     """Read the source, version and series from the changelog of a kernel tree."""
     try:

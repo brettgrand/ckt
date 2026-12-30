@@ -29,7 +29,7 @@ elif args[:2] == ["image", "info"]:
     sys.exit(args[2] != "ubuntu:resolute")
 elif command[:1] == ["find"] and "-delete" not in command:
     print(command[1] + "/linux-image.deb")
-elif command[:1] in (["fakeroot"], ["apt-get"]):
+elif command[:1] in (["fakeroot"], ["debian/rules"], ["apt-get"]):
     print("command output")
     sys.exit(2 if (state / "fail").read_text() in command else 0)
 elif args[:2] == ["file", "pull"]:
@@ -64,6 +64,7 @@ def tree(tmp_path, monkeypatch):
     path = tmp_path / "resolute/linux-aws/linux"
     (path / "debian").mkdir(parents=True)
     (path / "debian/debian.env").write_text("DEBIAN=debian.aws\n")
+    (path / "debian/rules").write_text("export DEB_RULES_REQUIRES_ROOT := no\n")
     (path / "debian.aws").mkdir()
     write_changelog(path, "linux-aws (7.0.0-1.1) resolute; urgency=medium\n")
     monkeypatch.chdir(tmp_path / "resolute")
@@ -110,14 +111,15 @@ def test_build(ckt, lxc, tree):
     assert "command output" in (debs / "build.log").read_text()
     assert "command output" not in err
 
-    run = [c for c in commands(lxc) if c[0] in ("fakeroot", "apt-get")]
-    assert [c[1:3] for c in run] == [
-        ["update"],
+    run = [c for c in commands(lxc) if c[0] in ("debian/rules", "apt-get")]
+    assert [c[:2] for c in run] == [
+        ["apt-get", "update"],
         ["debian/rules", "clean"],
-        ["build-dep", "-y"],
+        ["apt-get", "build-dep"],
         ["debian/rules", "binary-headers"],
     ]
-    builds = [c for c in calls(lxc) if "fakeroot" in c and c[0] == "exec" and "apt-get" not in c]
+    builds = [c for c in calls(lxc) if "debian/rules" in c]
+    assert len(builds) == 2
     assert all(f"--user={os.getuid()}" in c for c in builds)
 
 
@@ -128,7 +130,14 @@ def test_build_current_directory(ckt, lxc, tree, monkeypatch, tmp_path):
     )
     assert code == 0
     assert (tmp_path / "linux-image.deb").exists()
-    assert ["fakeroot", "debian/rules", "binary-aws"] in commands(lxc)
+    assert ["debian/rules", "binary-aws"] in commands(lxc)
+
+
+def test_build_with_fakeroot_if_needed(ckt, lxc, tree):
+    (tree / "debian/rules").write_text("#!/usr/bin/make -f\n")
+    assert ckt("kernel", "build", ".", "aws")[0] == 0
+    assert ["fakeroot", "debian/rules", "clean"] in commands(lxc)
+    assert not any(c[0] == "debian/rules" for c in commands(lxc))
 
 
 @pytest.mark.parametrize(("status", "started"), [("Running", False), ("Stopped", True)])
