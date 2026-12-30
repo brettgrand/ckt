@@ -104,6 +104,15 @@ def build(
             '"debs/<source>_<version>" next to the tree.',
         ),
     ] = None,
+    jobs: Annotated[
+        int | None,
+        typer.Option(
+            "--jobs",
+            metavar="NUMBER",
+            min=1,
+            help="How many jobs to run at once. Defaults to one for each CPU thread.",
+        ),
+    ] = None,
 ) -> None:
     """Build the packages of a kernel in an LXD container.
 
@@ -124,10 +133,10 @@ def build(
     with environment.in_use(tree.series), state.lock(state.tree_lock(tree.path), busy):
         if goals:
             paths = [incremental.make_goal(tree.path, g) for g in goals]
-            _compile(tree, paths, destination)
+            _compile(tree, paths, destination, jobs=jobs)
         else:
             names = split_list(targets) if targets else None
-            _build(tree, names, destination, reuse=reuse)
+            _build(tree, names, destination, reuse=reuse, jobs=jobs)
 
 
 @app.command()
@@ -258,6 +267,7 @@ def _build(
     destination: Path,
     *,
     reuse: bool,
+    jobs: int | None,
 ) -> None:
     container = environment.find_environment(tree.series, destination / "build.log")
     if reuse and not incremental.can_reuse(tree):
@@ -277,7 +287,7 @@ def _build(
     build.save()
     output.info(f"Building {tree.source} {tree.version} for {tree.series}. Log: {log}")
     try:
-        with open_workspace(container, tree) as workspace:
+        with open_workspace(container, tree, jobs) as workspace:
             if reuse:
                 incremental.refresh_config(tree)
                 incremental.discard_flavours(tree)
@@ -310,7 +320,7 @@ def _build(
     output.info(f"Built {len(names)} packages into {destination}.")
 
 
-def _compile(tree: KernelTree, goals: list[str], destination: Path) -> None:
+def _compile(tree: KernelTree, goals: list[str], destination: Path, *, jobs: int | None) -> None:
     container = environment.find_environment(tree.series, destination / "compile.log")
     reuse = incremental.can_reuse(tree)
     log = _create_log(destination, "compile.log")
@@ -319,7 +329,7 @@ def _compile(tree: KernelTree, goals: list[str], destination: Path) -> None:
     build.add_files(log.name, directory=str(destination))
     build.save()
     try:
-        with open_workspace(container, tree) as workspace:
+        with open_workspace(container, tree, jobs) as workspace:
             if reuse:
                 incremental.refresh_config(tree)
             else:

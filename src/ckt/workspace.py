@@ -28,6 +28,8 @@ class Workspace:
     tree: KernelTree
     directory: str
     """In the container. The packages are written here, next to the tree."""
+    jobs: int | None = None
+    """How many to run at once, or None for one per CPU thread."""
 
     @property
     def source(self) -> str:
@@ -73,6 +75,8 @@ class Workspace:
         show: bool = False,
         steps: Steps | None = None,
     ) -> None:
+        # The first is for the kernel, and the second for perf, which ignores the first.
+        jobs = {"DEB_BUILD_OPTIONS": f"parallel={self.jobs}", "JOBS": str(self.jobs)}
         # Running all of a build with fakeroot is not needed for most trees. For DKMS
         # modules, their packaging still calls fakeroot by itself.
         fakeroot = ["fakeroot"] if needs_root(self.tree.path) else []
@@ -81,17 +85,19 @@ class Workspace:
             uid=os.getuid(),
             gid=os.getgid(),
             cwd=self.source,
-            env={"HOME": self.directory, **BUILD_ENV, **(env or {})},
+            env={"HOME": self.directory, **BUILD_ENV, **(jobs if self.jobs else {}), **(env or {})},
             show=show,
             steps=steps,
         )
 
 
 @contextmanager
-def open_workspace(container: Container, tree: KernelTree) -> Iterator[Workspace]:
+def open_workspace(
+    container: Container, tree: KernelTree, jobs: int | None = None
+) -> Iterator[Workspace]:
     # Trees of the same series share a container, so keep their files apart.
     tree_id = state.tree_id(tree.path)
-    workspace = Workspace(container, tree, f"/build/{tree_id}")
+    workspace = Workspace(container, tree, f"/build/{tree_id}", jobs)
     owner = ("-o", str(os.getuid()), "-g", str(os.getgid()))
     container.start()
     container.execute("install", "-d", *owner, workspace.directory)

@@ -44,6 +44,7 @@ group. Run the command again to update the container, or if it was interrupted.
 Then build:
 
     ckt kernel build [<series> <kernel>] [--targets <target>,...] [--output <path>]
+                     [--jobs <number>]
 
 This builds the packages of a cloned kernel, from the directory that
 `ckt kernel git clone` was run in. Without arguments, it builds the tree in the
@@ -64,6 +65,8 @@ current directory, which can be any Ubuntu kernel tree:
   `build.log`. A progress bar compares the build with the last full one of the same
   series and kernel, or counts the steps if there is none. Use `ckt --verbose kernel build` to see the
   whole log instead.
+- `--jobs` limits how many jobs run at once, e.g. to run several builds side by side.
+  The default is one for each CPU thread.
 - The packages do not depend on `linux-main-modules-*`, as there are none that
   match a local build.
 - Build dependencies that are only in this tree are added to the container.

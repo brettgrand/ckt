@@ -558,3 +558,22 @@ def test_records_of_other_versions_can_be_read(built):
     path = next((state.directory("builds")).glob("*.json"))
     path.write_text(json.dumps({**json.loads(path.read_text()), "steps": 5}))
     assert state.find_build(built).source == "linux-aws"
+
+
+@pytest.mark.parametrize("options", [[], ["--incremental"], ["--compile", "."]])
+def test_jobs(ckt, lxc, built, options):
+    write_stamps(built)
+    limits = {"--env=DEB_BUILD_OPTIONS=parallel=6", "--env=JOBS=6"}
+
+    def build_calls():
+        return [c for c in calls(lxc) if "debian/rules" in c]
+
+    assert not any(limits & set(c) for c in build_calls())
+    before = len(build_calls())
+    assert ckt("kernel", "build", ".", "aws", "--jobs", "6", *options)[0] == 0
+    assert build_calls()[before:]
+    assert all(limits <= set(c) for c in build_calls()[before:])
+
+
+def test_jobs_must_be_positive(ckt, tree):
+    assert ckt("kernel", "build", ".", "aws", "--jobs", "0")[0] == 2
