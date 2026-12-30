@@ -78,8 +78,11 @@ def test_nothing_shown_without_terminal(terminal, monkeypatch):
 
 def test_count_steps(tmp_path):
     log = tmp_path / "build.log"
-    assert count_steps(log) == 0
-    log.write_text("  CC      a.o\n")
-    assert count_steps(log) == 0
-    log.write_text("$ debian/rules clean\n  CC      a.o\nother\n  LD      b.o\n")
-    assert count_steps(log) == 2
+    steps = "  CC      a.o\nother\n\n  LD      b.o\n"
+    assert count_steps(log, ["one", "two"]) == 0
+    log.write_text(f"$ make ckt-binary\n{steps}")
+    assert count_steps(log, ["one", "two"]) == 0
+    log.write_text(f"$ debian/rules clean\n$ debian/rules one\n{steps}")
+    assert count_steps(log, ["one", "two"]) == 0
+    log.write_text(f"$ debian/rules clean\n$ debian/rules one two\n{steps}")
+    assert count_steps(log, ["one", "two"]) == 2

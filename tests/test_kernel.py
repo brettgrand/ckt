@@ -536,14 +536,25 @@ def test_stop(ckt, lxc, series_file):
 
 
 def test_steps_of_full_builds_are_recorded(ckt, lxc, built):
-    assert state.find_build(built).steps == 2
+    def load():
+        return state.load_steps("resolute", "linux-aws")
+
+    assert load() == 2
     write_stamps(built)
-    build = state.find_build(built)
-    build.steps = 40
-    build.save()
+    state.save_steps("resolute", "linux-aws", 40)
     # Neither says how long a full build is.
     assert ckt("kernel", "build", ".", "aws", "--incremental")[0] == 0
     assert ckt("kernel", "build", ".", "aws", "--targets", "binary-aws")[0] == 0
-    assert state.find_build(built).steps == 40
+    (lxc / "fail").write_text("binary-debs")
+    assert ckt("kernel", "build", ".", "aws")[0] == 1
+    assert ckt("kernel", "clean", ".", "aws")[0] == 0
+    assert load() == 40
+    (lxc / "fail").write_text("nothing")
     assert ckt("kernel", "build", ".", "aws")[0] == 0
-    assert state.find_build(built).steps == 2
+    assert load() == 2
+
+
+def test_records_of_other_versions_can_be_read(built):
+    path = next((state.directory("builds")).glob("*.json"))
+    path.write_text(json.dumps({**json.loads(path.read_text()), "steps": 5}))
+    assert state.find_build(built).source == "linux-aws"

@@ -6,7 +6,7 @@ import json
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 from pathlib import Path
 
@@ -35,8 +35,6 @@ class Build:
     outcome: Outcome = Outcome.BUILDING
     files: dict[str, list[str]] = field(default_factory=dict)
     """Names of the files written to each output directory, also by earlier builds."""
-    steps: int = 0
-    """Of the last full build, or 0 if unknown."""
 
     def save(self) -> None:
         path = _record_path(Path(self.tree))
@@ -89,6 +87,22 @@ def forget_build(tree: Path) -> None:
     _record_path(tree).unlink(missing_ok=True)
 
 
+def load_steps(series: str, source: str) -> int:
+    """Return the number of steps in the last full build of any such tree, or 0."""
+    try:
+        return int(_steps_path(series, source).read_text())
+    except (OSError, ValueError):
+        return 0
+
+
+def save_steps(series: str, source: str, steps: int) -> None:
+    path = _steps_path(series, source)
+    try:
+        path.write_text(f"{steps}\n")
+    except OSError as e:
+        raise CktError(f"cannot write to {path}: {e}") from e
+
+
 def tree_lock(tree: Path) -> str:
     return f"tree-{tree_id(tree)}"
 
@@ -116,8 +130,15 @@ def _record_path(tree: Path) -> Path:
     return directory("builds") / f"{tree_id(tree)}.json"
 
 
+def _steps_path(series: str, source: str) -> Path:
+    return directory("steps") / f"{series}-{source}"
+
+
 def _load(path: Path) -> Build:
     try:
-        return Build(**json.loads(path.read_text()))
-    except (OSError, ValueError, TypeError) as e:
+        values = json.loads(path.read_text())
+        # Other versions of ckt may have written more.
+        known = {f.name for f in fields(Build)}
+        return Build(**{name: value for name, value in values.items() if name in known})
+    except (OSError, ValueError, TypeError, AttributeError) as e:
         raise CktError(f"cannot read {path}: {e}") from e

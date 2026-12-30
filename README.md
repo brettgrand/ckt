@@ -61,8 +61,8 @@ current directory, which can be any Ubuntu kernel tree:
 - `--targets` are targets of `debian/rules`, by default `binary-headers` and
   `binary-debs`: the headers, and all architecture-dependent packages.
 - Packages go into `debs/<source>_<version>` next to the tree, along with
-  `build.log`. A progress bar compares the build with the last full one of the tree, or
-  counts the steps if there is none. Use `ckt --verbose kernel build` to see the
+  `build.log`. A progress bar compares the build with the last full one of the same
+  series and kernel, or counts the steps if there is none. Use `ckt --verbose kernel build` to see the
   whole log instead.
 - The packages do not depend on `linux-main-modules-*`, as there are none that
   match a local build.

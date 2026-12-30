@@ -25,14 +25,21 @@ def allow(allowed: bool) -> None:
     _allowed = allowed
 
 
-def count_steps(log: Path) -> int:
-    """Return the number of steps in the log of a full build, or 0 if it is not one."""
+def count_steps(log: Path, targets: list[str]) -> int:
+    """Return the number of steps in the log of a full build, or 0 if it is not one.
+
+    The targets are those of a full build.
+    """
     try:
         with log.open(encoding="utf-8", errors="replace") as file:
             lines = file.readlines()
     except OSError:
         return 0
-    if not any(re.match(r"\$ (fakeroot )?debian/rules clean$", line) for line in lines):
+    # Both are needed: a clean start, and the default targets.
+    commands = {
+        line.rstrip().replace("$ fakeroot ", "$ ") for line in lines if line.startswith("$")
+    }
+    if not commands >= {"$ debian/rules clean", f"$ debian/rules {' '.join(targets)}"}:
         return 0
     return sum(map(is_step, lines))
 

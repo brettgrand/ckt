@@ -123,9 +123,11 @@ def build(
     busy = f"cannot build {tree.path}: a build is running"
     with environment.in_use(tree.series), state.lock(state.tree_lock(tree.path), busy):
         if goals:
-            _compile(tree, [incremental.make_goal(tree.path, g) for g in goals], destination)
+            paths = [incremental.make_goal(tree.path, g) for g in goals]
+            _compile(tree, paths, destination)
         else:
-            _build(tree, split_list(targets) if targets else None, destination, reuse=reuse)
+            names = split_list(targets) if targets else None
+            _build(tree, names, destination, reuse=reuse)
 
 
 @app.command()
@@ -247,21 +249,27 @@ def _new_build(tree: KernelTree, destination: Path, previous: Build | None) -> B
     return Build(
         *(str(tree.path), tree.source, tree.version, tree.series, str(destination)),
         files=previous.files if previous else {},
-        steps=previous.steps if previous else 0,
     )
 
 
-def _build(tree: KernelTree, targets: list[str] | None, destination: Path, *, reuse: bool) -> None:
+def _build(
+    tree: KernelTree,
+    targets: list[str] | None,
+    destination: Path,
+    *,
+    reuse: bool,
+) -> None:
     container = environment.find_environment(tree.series, destination / "build.log")
     if reuse and not incremental.can_reuse(tree):
         output.info("No build to continue from, doing a full one.")
         reuse = False
     previous = state.find_build(tree.path)
-    # Builds by earlier versions of ckt have no steps recorded.
-    known = previous.steps or count_steps(Path(previous.output) / "build.log") if previous else 0
+    known = state.load_steps(tree.series, tree.source)
+    # Earlier versions of ckt did not save them.
+    if not known and previous and previous.outcome == Outcome.BUILT:
+        known = count_steps(Path(previous.output) / "build.log", DEFAULT_TARGETS)
     log = _create_log(destination, "build.log")
     build = _new_build(tree, destination, previous)
-    build.steps = known
     # Other targets, and the changed files, are an unknown part of a full build.
     full = not reuse and not targets
     steps = Steps(known if full else 0)
@@ -291,7 +299,7 @@ def _build(tree: KernelTree, targets: list[str] | None, destination: Path, *, re
             container.execute("rm", "-f", *packages)
         build.outcome = Outcome.BUILT
         if full:
-            build.steps = steps.done
+            state.save_steps(tree.series, tree.source, steps.done)
     except CktError:
         build.outcome = Outcome.FAILED
         raise
