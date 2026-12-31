@@ -29,6 +29,30 @@ or `--verbosity <level>`, which also accepts `debug` and `trace`.
     ckt kernel git clone resolute linux --packages linux
     ckt kernel git status resolute
 
+### Looking up a series or kernel
+
+    ckt kernel series [<series> [<kernel>]]
+
+This looks things up in the published
+[kernel-series.yaml](https://kernel.ubuntu.com/info/kernel-series.yaml):
+
+    ckt kernel series                                     # all series and their kernels
+    ckt kernel series resolute                            # everything in one series
+    ckt kernel series resolute aws                        # one kernel
+
+Without arguments, it lists the fields of each series, such as `supported`, and only the
+names of its kernels.
+
+Otherwise, it prints the entry as it is written in the file, including comments. Aliases
+such as `*swm-azure-blackout` are replaced by their values. Of the deployment blackouts,
+only the current one is shown, or else the next one, or else the last one.
+
+The file is only downloaded if it changed since the last time. The last copy is kept in
+`~/.cache/ckt`, and used with a warning if the server cannot be reached.
+
+`--series-file <path>` reads a local copy instead. The output is colored in a terminal,
+unless the environment variable `NO_COLOR` is set.
+
 ### Building kernels
 
 Builds run in an [LXD](https://canonical.com/lxd) container, one for each series.

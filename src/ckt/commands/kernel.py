@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -9,11 +10,12 @@ import typer
 from git_ckt import output
 from git_ckt.commands import kernel as git_kernel
 from git_ckt.commands.common import split_list
-from git_ckt.errors import CktError
+from git_ckt.errors import CktError, SeriesNotFoundError
 
-from ckt import environment, incremental, state
+from ckt import environment, incremental, kernel_series, state
 from ckt.clean import clean as clean_tree
 from ckt.environment import Environment
+from ckt.highlight import highlight
 from ckt.progress import Steps, count_steps
 from ckt.state import Build, Outcome
 from ckt.tree import KernelTree, find_codename, find_tree, read_tree
@@ -161,6 +163,57 @@ def clean(
         output.info("No builds to clean.")
     for build in builds:
         clean_tree(Path(build.tree))
+
+
+@app.command("series")
+def show_series(
+    series: Annotated[
+        str | None,
+        typer.Argument(
+            metavar="series",
+            help='Series version or codename, e.g. "26.04" or "resolute", or "." to use the '
+            "name of the current directory. Lists all series and their kernels if omitted.",
+        ),
+    ] = None,
+    kernel: Annotated[
+        str | None,
+        typer.Argument(
+            metavar="kernel",
+            help='Kernel in the series. The leading "linux-" is optional. Shows the whole '
+            "series if omitted.",
+        ),
+    ] = None,
+    path: git_kernel.SeriesFile = None,
+) -> None:
+    """Show what kernel-series.yaml says about a series or kernel.
+
+    Without arguments, lists the fields of every series and the names of its kernels.
+
+    Otherwise, prints the entry as it is written in the published file, except that values
+    defined elsewhere in the file ("*name") are filled in, and only the current, next or
+    else last deployment blackout is shown.
+
+    The file is only downloaded if it changed since the last time. If the server cannot
+    be reached, the last copy is used.
+    """
+    content = kernel_series.read(path)
+    if series:
+        name = Path.cwd().name if series == "." else series
+        try:
+            content = kernel_series.extract(content, name, kernel, path)
+        except SeriesNotFoundError as e:
+            if series != ".":
+                raise
+            raise CktError(
+                f'cannot use "." as the series: the current directory "{name}" '
+                "is not named after a series"
+            ) from e
+        content = kernel_series.shorten_blackouts(content)
+    else:
+        content = kernel_series.summarize(content, path)
+    if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
+        content = highlight(content)
+    typer.echo(content, nl=False)
 
 
 @app.command()
