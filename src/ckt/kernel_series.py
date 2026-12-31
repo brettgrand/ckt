@@ -17,6 +17,9 @@ from ckt.highlight import LOADER
 # The key and value of each field of a record, by name.
 type _Fields = dict[str, tuple[yaml.Node, yaml.Node]]
 
+# The key and fields of each series, by version.
+type _Records = dict[str, tuple[yaml.Node, _Fields]]
+
 
 def read(path: Path | None = None) -> str:
     """Return the published kernel-series.yaml, or a local copy."""
@@ -30,31 +33,26 @@ def read(path: Path | None = None) -> str:
         raise CktError(f"cannot read {location}: {e}") from e
 
 
-def extract(content: str, series: str, kernel: str | None, path: Path | None = None) -> str:
-    """Return the entry of a series, or of one of its kernels, with its aliases filled in.
+def extract(content: str, series: str, kernel: str, path: Path | None = None) -> str:
+    """Return the entry of a kernel, with its aliases filled in.
 
     Takes the version or codename of the series. The path is only for error messages.
     """
     text, records = _parse(content, path)
-    for version, (key, fields) in records.items():
+    _, fields = _find_series(records, series, path)
+    sources = _entries(fields["sources"][1]) if "sources" in fields else {}
+    found = sources.get(kernel) or sources.get(f"linux-{kernel}")
+    if not found:
         codename = fields["codename"][1].value
-        if series not in (version, codename):
-            continue
-        if kernel:
-            sources = _entries(fields["sources"][1]) if "sources" in fields else {}
-            found = sources.get(kernel) or sources.get(f"linux-{kernel}")
-            if not found:
-                raise CktError(f'cannot find kernel "{kernel}" in {codename}')
-            key = found[0]
-        return text.entry(key.start_mark.line) + "\n"
-    raise SeriesNotFoundError(f'cannot find series "{series}" in {_location(path)}')
+        raise CktError(f'cannot find kernel "{kernel}" in {codename}')
+    return text.entry(found[0].start_mark.line) + "\n"
 
 
-def summarize(content: str, path: Path | None = None) -> str:
-    """Return the fields of all series, with only the names of their kernels."""
+def summarize(content: str, series: str | None = None, path: Path | None = None) -> str:
+    """Return the fields of a series, or of all, with only the names of their kernels."""
     text, records = _parse(content, path)
     summaries = []
-    for key, fields in records.values():
+    for key, fields in [_find_series(records, series, path)] if series else records.values():
         lines = [f"{text.line(key.start_mark.line)}\n"]
         for name, (field, value) in fields.items():
             kernels = _entries(value) if name == "sources" else {}
@@ -110,7 +108,7 @@ def _location(path: Path | None) -> str:
     return str(path) if path else KERNEL_SERIES_URL
 
 
-def _parse(content: str, path: Path | None) -> tuple["_Text", dict[str, tuple[yaml.Node, _Fields]]]:
+def _parse(content: str, path: Path | None) -> tuple["_Text", _Records]:
     """Return the text, and the key and fields of each series by version."""
     location = _location(path)
     try:
@@ -125,6 +123,13 @@ def _parse(content: str, path: Path | None) -> tuple["_Text", dict[str, tuple[ya
     }
     # The top-level "defaults" record is not a series and has no codename.
     return text, {version: r for version, r in records.items() if "codename" in r[1]}
+
+
+def _find_series(records: _Records, series: str, path: Path | None) -> tuple[yaml.Node, _Fields]:
+    for version, (key, fields) in records.items():
+        if series in (version, fields["codename"][1].value):
+            return key, fields
+    raise SeriesNotFoundError(f'cannot find series "{series}" in {_location(path)}')
 
 
 def _entries(node: yaml.Node) -> _Fields:

@@ -44,15 +44,7 @@ defaults:
 """
 
 
-@pytest.fixture
-def show(ckt, tmp_path):
-    path = tmp_path / "kernel-series.yaml"
-    path.write_text(CONTENT)
-    return lambda *args: ckt("kernel", "series", *args, "--series-file", str(path))
-
-
-def test_all_series(show):
-    expected = """\
+SUMMARY = """\
 '26.04':
   codename: resolute
   supported: true  # until 2031
@@ -61,16 +53,23 @@ def test_all_series(show):
   sources:
     - linux
     - linux-aws
-
-'5.10':
-  codename: breezy
 """
-    assert show() == (0, expected, "")
+
+
+@pytest.fixture
+def show(ckt, tmp_path):
+    path = tmp_path / "kernel-series.yaml"
+    path.write_text(CONTENT)
+    return lambda *args: ckt("kernel", "series", *args, "--series-file", str(path))
+
+
+def test_all_series(show):
+    assert show() == (0, f"{SUMMARY}\n'5.10':\n  codename: breezy\n", "")
 
 
 @pytest.mark.parametrize("name", ["resolute", "26.04"])
 def test_series(show, name):
-    assert show(name) == (0, RESOLUTE, "")
+    assert show(name) == (0, SUMMARY, "")
 
 
 def test_last_series(show):
@@ -91,6 +90,7 @@ def test_current_directory(show, tmp_path, monkeypatch):
     directory.mkdir()
     monkeypatch.chdir(directory)
     assert show(".", "aws") == (0, AWS, "")
+    assert show(".") == (0, SUMMARY, "")
 
 
 @pytest.mark.parametrize(
@@ -166,8 +166,8 @@ linux:
     - [ppa:team/build, someone]
 """
     )
-    expected = yaml.safe_load(SHARED)["26.04"]
-    assert yaml.safe_load(extract(SHARED, "resolute", None)) == {"26.04": expected}
+    expected = yaml.safe_load(SHARED)["26.04"]["sources"]
+    assert yaml.safe_load(extract(SHARED, "resolute", "linux")) == expected
 
 
 def test_highlight():

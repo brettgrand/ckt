@@ -37,13 +37,12 @@ This looks things up in the published
 [kernel-series.yaml](https://kernel.ubuntu.com/info/kernel-series.yaml):
 
     ckt kernel series                                     # all series and their kernels
-    ckt kernel series resolute                            # everything in one series
+    ckt kernel series resolute                            # one series and its kernels
     ckt kernel series resolute aws                        # one kernel
 
-Without arguments, it lists the fields of each series, such as `supported`, and only the
-names of its kernels.
+For a series, it lists the fields, such as `supported`, and only the names of the kernels.
 
-Otherwise, it prints the entry as it is written in the file, including comments. Aliases
+For a kernel, it prints the entry as it is written in the file, including comments. Aliases
 such as `*swm-azure-blackout` are replaced by their values. Of the deployment blackouts,
 only the current one is shown, or else the next one, or else the last one.
 

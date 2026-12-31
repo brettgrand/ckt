@@ -179,38 +179,38 @@ def show_series(
         str | None,
         typer.Argument(
             metavar="kernel",
-            help='Kernel in the series. The leading "linux-" is optional. Shows the whole '
-            "series if omitted.",
+            help='Kernel in the series. The leading "linux-" is optional. Lists the '
+            "kernels of the series if omitted.",
         ),
     ] = None,
     path: git_kernel.SeriesFile = None,
 ) -> None:
     """Show what kernel-series.yaml says about a series or kernel.
 
-    Without arguments, lists the fields of every series and the names of its kernels.
+    Lists the fields of the series, or of all of them, and the names of its kernels.
 
-    Otherwise, prints the entry as it is written in the published file, except that values
-    defined elsewhere in the file ("*name") are filled in, and only the current, next or
-    else last deployment blackout is shown.
+    With a kernel, prints its entry as it is written in the published file, except that
+    values defined elsewhere in the file ("*name") are filled in, and only the current,
+    next or else last deployment blackout is shown.
 
     The file is only downloaded if it changed since the last time. If the server cannot
     be reached, the last copy is used.
     """
     content = kernel_series.read(path)
-    if series:
-        name = Path.cwd().name if series == "." else series
-        try:
+    name = Path.cwd().name if series == "." else series
+    try:
+        if name and kernel:
             content = kernel_series.extract(content, name, kernel, path)
-        except SeriesNotFoundError as e:
-            if series != ".":
-                raise
-            raise CktError(
-                f'cannot use "." as the series: the current directory "{name}" '
-                "is not named after a series"
-            ) from e
-        content = kernel_series.shorten_blackouts(content)
-    else:
-        content = kernel_series.summarize(content, path)
+            content = kernel_series.shorten_blackouts(content)
+        else:
+            content = kernel_series.summarize(content, name, path)
+    except SeriesNotFoundError as e:
+        if series != ".":
+            raise
+        raise CktError(
+            f'cannot use "." as the series: the current directory "{name}" '
+            "is not named after a series"
+        ) from e
     if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
         content = highlight(content)
     typer.echo(content, nl=False)
