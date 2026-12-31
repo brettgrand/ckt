@@ -227,6 +227,23 @@ def derive_kernel(
             help='Name of the new kernel. The leading "linux-" is added if missing.',
         ),
     ],
+    flavours: Annotated[
+        str | None,
+        typer.Option(
+            "--flavours",
+            metavar="FLAVOUR,...",
+            help='Flavours of the parent to keep, e.g. "generic,generic-64k". They are renamed '
+            "after the new kernel. Defaults to all of them.",
+        ),
+    ] = None,
+    arches: Annotated[
+        str | None,
+        typer.Option(
+            "--arches",
+            metavar="ARCH,...",
+            help='Architectures to keep, e.g. "amd64,arm64". Defaults to those of the parent.',
+        ),
+    ] = None,
     path: git_kernel.SeriesFile = None,
 ) -> None:
     """Start a new kernel from one in the series.
@@ -239,15 +256,28 @@ def derive_kernel(
     Also writes a suggested entry for the new kernel to
     <series>/<derivative>/kernel-series.yaml.
 
-    The packaging in the repositories is still that of the parent. Snaps are left out.
+    The packaging is converted, with one commit in each repository: names, flavours,
+    architectures, a new changelog, and a configuration based on that of the parent.
+    Snaps are left out.
     """
     content = kernel_series.read(path)
     with _resolve_series(series) as name:
         found = derive.find_parent(content, name, parent, path)
     new_name = derive.choose_name(derivative, found)
     root = Path("." if series == "." else found.codename)
-    typer.echo(derive.derive(found, new_name, root, series, path))
-    output.info(f"Created {new_name}. Its packaging is still that of {found.name}.")
+    entry = derive.derive(
+        found,
+        new_name,
+        root,
+        series=series,
+        series_file=path,
+        flavours=split_list(flavours) if flavours else None,
+        arches=split_list(arches) if arches else None,
+    )
+    typer.echo(entry)
+    output.info(
+        f"Created {new_name}. Texts such as package descriptions are still those of {found.name}."
+    )
 
 
 @app.command()

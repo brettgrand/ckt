@@ -73,8 +73,23 @@ This starts a new kernel from an existing one in the series:
   repositories in it do not exist yet.
 - Repositories and entries that already exist are left alone.
 
-The packaging is still that of the parent, e.g. `debian.aws`, and has to be changed for
-the new kernel. Snaps are left out.
+The packaging is converted too, with one commit in each repository:
+
+- `debian.foo` is made from the directory of the parent, which stays for rebases, and
+  `debian.env`, `update.conf` and `Ubuntu.md` refer to the new kernel.
+- Flavours are renamed after the kernel, e.g. `aws-64k` to `foo-64k`. Use `--flavours` to
+  keep only some of those of the parent, and `--arches` for the architectures:
+
+      ckt kernel derive resolute linux foo --flavours generic --arches amd64,arm64
+
+- The configuration includes that of the parent, and starts out the same.
+- Changelogs start at `1000.0`, above the entries of the parent.
+- Commits and changelogs use `DEBFULLNAME` and `DEBEMAIL` if set, or else what git uses in
+  the tree of the parent.
+
+What is left to do by hand: texts such as package descriptions and `supported` in
+`debian.foo/control.d/vars.*`, a real tracking bug, and changes to the configuration.
+Snaps are left out.
 
 ### Building kernels
 

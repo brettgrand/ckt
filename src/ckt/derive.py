@@ -1,6 +1,7 @@
 """Start a new kernel from one in a series: its repositories, and an entry for the series file."""
 
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from git_ckt.series import MAIN_TYPE
 
 from ckt import kernel_series
 from ckt.highlight import LOADER
+from ckt.packaging import convert, make_plan
 
 ENTRY_FILE = "kernel-series.yaml"
 
@@ -52,6 +54,14 @@ class Parent:
         """The types of the packages that have a repository."""
         return [f.get("type", MAIN_TYPE) for f in self.packages.values() if f.get("repo")]
 
+    def find_package(self, package_type: str) -> tuple[str, dict[str, Any]]:
+        """Return the name and fields of the package of a type."""
+        return next(
+            (name, fields)
+            for name, fields in self.packages.items()
+            if fields.get("type", MAIN_TYPE) == package_type
+        )
+
 
 def find_parent(content: str, series: str, kernel: str, path: Path | None) -> Parent:
     summary = yaml.load(kernel_series.summarize(content, series, path), Loader=LOADER)
@@ -75,7 +85,16 @@ def choose_name(derivative: str, parent: Parent) -> str:
     return name
 
 
-def derive(parent: Parent, name: str, root: Path, series: str, series_file: Path | None) -> Path:
+def derive(
+    parent: Parent,
+    name: str,
+    root: Path,
+    *,
+    series: str,
+    series_file: Path | None,
+    flavours: list[str] | None,
+    arches: list[str] | None,
+) -> Path:
     """Create the repositories and the suggested entry, and return the path of the latter.
 
     Clones what is missing of the parent. The series is as given to the command.
@@ -92,12 +111,37 @@ def derive(parent: Parent, name: str, root: Path, series: str, series_file: Path
         if not git.is_repository(path) or not git.can_reference(path):
             raise CktError(f"cannot derive from {path}: not a full clone")
 
+    plan = make_plan(
+        root / parent.name / MAIN_TYPE,
+        parent=parent.name,
+        name=name,
+        version=parent.version,
+        codename=parent.codename,
+        repository=parent.find_package(MAIN_TYPE)[1]["repo"],
+        flavours=flavours,
+        arches=arches,
+    )
+    output.info(
+        f"Flavours: {', '.join(plan.flavours.values())}. "
+        f"Architectures: {', '.join(plan.all_arches)}."
+    )
+    output.info(f"Committing as {plan.author} <{plan.email}>.")
     for package_type in types:
         path = root / name / package_type
         if path.exists():
             output.warning(f"{path} already exists, skipping it")
-        else:
-            create_derived(root / parent.name / package_type, path)
+            continue
+        old_package, fields = parent.find_package(package_type)
+        package = _rename(old_package, parent.name, name)
+        url = _suggest_url(fields["repo"][0], package, parent.codename)
+        create_derived(root / parent.name / package_type, path)
+        output.info(f"Converting the packaging of {package}.")
+        try:
+            convert(path, package_type, package, url, plan)
+        except BaseException:
+            # Nothing else has been done in it yet, so allow to try again.
+            shutil.rmtree(path, ignore_errors=True)
+            raise
 
     entry_path = root / name / ENTRY_FILE
     try:

@@ -2,6 +2,7 @@ import subprocess
 
 import pytest
 import yaml
+from test_packaging import KERNEL, META, make_repository
 
 from ckt.derive import find_parent, suggest_entry
 
@@ -47,15 +48,19 @@ def git(*args, cwd):
 def derive(ckt, tmp_path, monkeypatch):
     """Run ckt kernel derive where git gets the repositories of Launchpad from a directory."""
     server = tmp_path / "server"
-    for name, branch in (("linux", "next"), ("linux-meta", "master")):
-        path = server / f"~ubuntu-kernel/ubuntu/+source/{name}/+git/resolute"
-        path.mkdir(parents=True)
-        git("init", "-b", branch, cwd=path)
-        author = ("-c", "user.name=a", "-c", "user.email=a@example.com")
-        git(*author, "commit", "--allow-empty", "-m", name, cwd=path)
     config = tmp_path / "gitconfig"
-    config.write_text(f'[url "{server}/"]\n  insteadOf = git://git.launchpad.net/\n')
+    config.write_text(
+        "[user]\n  name = Some One\n  email = some@example.com\n"
+        f'[url "{server}/"]\n  insteadOf = git://git.launchpad.net/\n'
+    )
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.delenv("DEBFULLNAME", raising=False)
+    monkeypatch.delenv("DEBEMAIL", raising=False)
+    for name, branch, files in (("linux", "next", KERNEL), ("linux-meta", "master", META)):
+        path = make_repository(
+            server / f"~ubuntu-kernel/ubuntu/+source/{name}/+git/resolute", files
+        )
+        git("branch", "--move", branch, cwd=path)
     series_file = tmp_path / "series.yaml"
     series_file.write_text(SERIES)
     work = tmp_path / "work"
@@ -69,10 +74,16 @@ def test_derive(derive, tmp_path):
     assert (code, out) == (0, "resolute/linux-foo/kernel-series.yaml\n"), err
     new = tmp_path / "work/resolute/linux-foo"
     assert sorted(p.name for p in new.iterdir()) == ["kernel-series.yaml", "linux", "meta"]
-    expected = [("linux", "linux", "next"), ("meta", "linux-meta", "master")]
-    for package_type, subject, branch in expected:
+    assert "Committing as Some One <some@example.com>." in err
+    expected = [
+        ("linux", "linux-foo", "next"),
+        ("meta", "linux-meta-foo", "master"),
+    ]
+    for package_type, package, branch in expected:
         path = new / package_type
-        assert git("log", "--format=%s", cwd=path) == subject
+        subject = f"UBUNTU: [Packaging] Start {package} from linux 7.0.0"
+        assert git("log", "-1", "--format=%s", cwd=path).startswith(subject)
+        assert git("log", "-1", "--format=%s", "HEAD^", cwd=path) == "import"
         assert git("branch", "--show-current", cwd=path) == branch
         # Nothing can be pushed to the parent by accident.
         assert git("remote", cwd=path) == "parent"
@@ -166,6 +177,30 @@ def test_errors_create_nothing(derive, tmp_path, args, message):
     assert (code, out) == (1, "")
     assert message in err
     assert list((tmp_path / "work").iterdir()) == []
+
+
+def test_options(derive, tmp_path):
+    code, _, err = derive("resolute", "linux", "foo", "--flavours", "generic", "--arches", "amd64")
+    assert code == 0, err
+    assert "Flavours: foo. Architectures: amd64." in err
+    assert (tmp_path / "work/resolute/linux-foo/linux/debian.foo/control.d/vars.foo").exists()
+
+
+def test_failed_conversion_can_be_repeated(derive, tmp_path):
+    derive("resolute", "linux", "foo")
+    work = tmp_path / "work/resolute"
+    changelog = work / "linux/meta/debian/changelog"
+    original = changelog.read_text()
+    changelog.write_text("broken")
+    git("commit", "-a", "-m", "break", cwd=work / "linux/meta")
+    code, _, err = derive("resolute", "linux", "bar")
+    assert code == 1
+    assert "no entries" in err
+    assert [p.name for p in (work / "linux-bar").iterdir()] == ["linux"]
+    changelog.write_text(original)
+    git("commit", "-a", "-m", "fix", cwd=work / "linux/meta")
+    assert derive("resolute", "linux", "bar")[0] == 0
+    assert (work / "linux-bar/meta/debian/control.d/bar").exists()
 
 
 def test_parent_is_not_a_repository(derive, tmp_path):
