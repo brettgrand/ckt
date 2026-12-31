@@ -3,6 +3,8 @@
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +14,7 @@ from git_ckt.commands import kernel as git_kernel
 from git_ckt.commands.common import split_list
 from git_ckt.errors import CktError, SeriesNotFoundError
 
-from ckt import environment, incremental, kernel_series, state
+from ckt import derive, environment, incremental, kernel_series, state
 from ckt.clean import clean as clean_tree
 from ckt.environment import Environment
 from ckt.highlight import highlight
@@ -197,23 +199,55 @@ def show_series(
     be reached, the last copy is used.
     """
     content = kernel_series.read(path)
-    name = Path.cwd().name if series == "." else series
-    try:
+    with _resolve_series(series) as name:
         if name and kernel:
             content = kernel_series.extract(content, name, kernel, path)
             content = kernel_series.shorten_blackouts(content)
         else:
             content = kernel_series.summarize(content, name, path)
-    except SeriesNotFoundError as e:
-        if series != ".":
-            raise
-        raise CktError(
-            f'cannot use "." as the series: the current directory "{name}" '
-            "is not named after a series"
-        ) from e
     if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
         content = highlight(content)
     typer.echo(content, nl=False)
+
+
+@app.command("derive")
+def derive_kernel(
+    series: git_kernel.SeriesName,
+    parent: Annotated[
+        str,
+        typer.Argument(
+            metavar="parent",
+            help='Kernel in the series to derive from. The leading "linux-" is optional.',
+        ),
+    ],
+    derivative: Annotated[
+        str,
+        typer.Argument(
+            metavar="derivative",
+            help='Name of the new kernel. The leading "linux-" is added if missing.',
+        ),
+    ],
+    path: git_kernel.SeriesFile = None,
+) -> None:
+    """Start a new kernel from one in the series.
+
+    Creates a repository for each package of the parent that has one, in
+    <series>/<derivative>/<type>. They start at the commits checked out in the parent,
+    and share its objects, so the parent has to stay in place. Parts of the parent that
+    are not cloned yet are cloned first.
+
+    Also writes a suggested entry for the new kernel to
+    <series>/<derivative>/kernel-series.yaml.
+
+    The packaging in the repositories is still that of the parent. Snaps are left out.
+    """
+    content = kernel_series.read(path)
+    with _resolve_series(series) as name:
+        found = derive.find_parent(content, name, parent, path)
+    new_name = derive.choose_name(derivative, found)
+    root = Path("." if series == "." else found.codename)
+    typer.echo(derive.derive(found, new_name, root, series, path))
+    output.info(f"Created {new_name}. Its packaging is still that of {found.name}.")
 
 
 @app.command()
@@ -279,6 +313,21 @@ def build_status(
         show_headers=not no_headers,
         empty="No builds.",
     )
+
+
+@contextmanager
+def _resolve_series(series: str | None) -> Iterator[str | None]:
+    """Provide the name of a series, and explain it if there is none for "."."""
+    name = Path.cwd().name if series == "." else series
+    try:
+        yield name
+    except SeriesNotFoundError as e:
+        if series != ".":
+            raise
+        raise CktError(
+            f'cannot use "." as the series: the current directory "{name}" '
+            "is not named after a series"
+        ) from e
 
 
 def _select_environments(series: str | None, series_file: Path | None) -> list[Environment]:

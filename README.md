@@ -52,6 +52,30 @@ The file is only downloaded if it changed since the last time. The last copy is 
 `--series-file <path>` reads a local copy instead. The output is colored in a terminal,
 unless the environment variable `NO_COLOR` is set.
 
+### Starting a new kernel
+
+    ckt kernel derive <series> <parent> <derivative>
+
+This starts a new kernel from an existing one in the series:
+
+    ckt kernel derive resolute aws foo                    # linux-foo, from linux-aws
+
+- It creates a repository for each package of the parent that has one, in
+  `<series>/linux-foo/<type>`. They start at the commits checked out in the parent.
+- They share the objects of the parent, so they are quick to create and small, but the
+  parent has to stay in place. What is not cloned of the parent yet is cloned first.
+- Only the local repositories depend on the parent. Pushing one to a new remote sends its
+  whole history, so the remote stands on its own.
+- The parent is a remote called `parent`, which cannot be pushed to.
+  `ckt kernel git pull` rebases onto it or merges it.
+- It writes a suggested entry for `kernel-series.yaml` to
+  `<series>/linux-foo/kernel-series.yaml`. Fill in the owner, and check the rest: the
+  repositories in it do not exist yet.
+- Repositories and entries that already exist are left alone.
+
+The packaging is still that of the parent, e.g. `debian.aws`, and has to be changed for
+the new kernel. Snaps are left out.
+
 ### Building kernels
 
 Builds run in an [LXD](https://canonical.com/lxd) container, one for each series.
